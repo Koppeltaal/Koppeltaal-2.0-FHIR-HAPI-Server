@@ -78,16 +78,7 @@ public class ResourceEraser {
 		}
 		entityManager.flush();
 
-		final List<JpaPid> pids = idHelper.resolveResourcePids(RequestPartitionId.allPartitions(), resources,
-				ResolveIdentityMode.includeDeleted().noCacheUnlessDeletesDisabled());
-
-		if (pids.size() != resources.size()) {
-			throw new IllegalStateException(String.format(
-					"Refusing to erase: %d of the %d listed resources no longer resolve, so the run no longer "
-							+ "knows what it is removing", resources.size() - pids.size(), resources.size()));
-		}
-
-		requireNoLegacyPayloads(pids);
+		final List<JpaPid> pids = resolveForErasure(resources);
 		removeRetainedOwnerLinks(resources, retainedTaskOwners);
 		removeBlockedLinks(resources, pids, blocked);
 
@@ -111,6 +102,20 @@ public class ResourceEraser {
 			}
 		});
 		return erased;
+	}
+
+	List<JpaPid> resolveForErasure(List<IIdType> resources) {
+		final List<JpaPid> pids = idHelper.resolveResourcePids(RequestPartitionId.allPartitions(), resources,
+				ResolveIdentityMode.includeDeleted().noCacheUnlessDeletesDisabled());
+
+		if (pids.size() != resources.size()) {
+			throw new IllegalStateException(String.format(
+					"Refusing to erase: %d of the %d listed resources no longer resolve, so the run no longer "
+							+ "knows what it is removing", resources.size() - pids.size(), resources.size()));
+		}
+
+		requireNoLegacyPayloads(pids);
+		return pids;
 	}
 
 	private void removeRetainedOwnerLinks(List<IIdType> resources,

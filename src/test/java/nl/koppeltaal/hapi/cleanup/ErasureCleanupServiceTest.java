@@ -19,11 +19,11 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.jpa.model.entity.ResourceTable;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import nl.koppeltaal.hapi.util.DeleteFlowTaskUtil;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.SimpleBundleProvider;
-import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -114,6 +114,8 @@ class ErasureCleanupServiceTest {
 		when(daoRegistry.getResourceDao(CareTeam.class)).thenReturn(careTeamDao);
 		when(daoRegistry.<Task>getResourceDao("Task")).thenReturn(taskDao);
 		when(daoRegistry.<Group>getResourceDao("Group")).thenReturn(groupDao);
+		when(taskDao.readEntity(any(), any())).thenReturn(new ResourceTable());
+		when(groupDao.readEntity(any(), any())).thenReturn(new ResourceTable());
 		when(participatingApps.serverDeviceId()).thenReturn(new IdType("Device", "server"));
 		when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 		when(entityManager.unwrap(org.hibernate.Session.class)).thenReturn(session);
@@ -243,7 +245,9 @@ class ErasureCleanupServiceTest {
 	void aDeletedBlockedResourceIsReportedButNotTagged() {
 		cycle(task("t1", Task.TaskStatus.REQUESTED, PASSED));
 		blocked(new PatientDeletionScope.Blocker(new IdType("Task", "gone"), "Version 1 names another patient."));
-		when(taskDao.read(eq(new IdType("Task", "gone")), any(RequestDetails.class))).thenThrow(new ResourceGoneException("gone"));
+		var deleted = new ResourceTable();
+		deleted.setDeleted(Date.from(PASSED));
+		when(taskDao.readEntity(eq(new IdType("Task", "gone")), any(RequestDetails.class))).thenReturn(deleted);
 
 		final CleanupRunReport report = run();
 
@@ -401,6 +405,8 @@ class ErasureCleanupServiceTest {
 
 		assertThat(report.getErrors()).hasSize(1);
 		assertThat(report.getCounts()).containsEntry("ERASED", 0).containsEntry("RESOURCES", 0);
+		assertThat(log.list).extracting(ILoggingEvent::getFormattedMessage)
+				.noneMatch(message -> message.startsWith("Removed "));
 	}
 
 	/** The tag makes a kept resource findable for its review; the log is the one place that says why it was kept. */
