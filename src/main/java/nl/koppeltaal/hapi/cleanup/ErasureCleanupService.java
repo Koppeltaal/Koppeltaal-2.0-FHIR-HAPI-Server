@@ -7,7 +7,6 @@ import nl.koppeltaal.hapi.util.TraceHeaders;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
-import ca.uhn.fhir.rest.server.exceptions.ResourceGoneException;
 import jakarta.persistence.EntityManager;
 
 import java.time.Clock;
@@ -84,6 +83,7 @@ public class ErasureCleanupService implements CleanupService {
 	private final ResourceEraser eraser;
 	private final DeleteFlowInventory inventory;
 	private final TransactionTemplate transactions;
+	private final TransactionTemplate previewTransactions;
 	private final EntityManager entityManager;
 	private final String site;
 
@@ -110,6 +110,8 @@ public class ErasureCleanupService implements CleanupService {
 		// the row stays invisible, the patient cannot go, and the run reports a
 		// failure it can retry instead. Measured both ways.
 		this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+		this.previewTransactions = new TransactionTemplate(transactionManager);
+		this.previewTransactions.setReadOnly(true);
 		this.site = site;
 	}
 
@@ -141,6 +143,10 @@ public class ErasureCleanupService implements CleanupService {
 			try {
 				final Affected patientResources = new Affected();
 				final Outcome outcome = handle(patientIdPart, dryRun, clock, patientResources, trace);
+				if (outcome == Outcome.ERASED) {
+					LOG.info("{} {} resources for Patient/{}", dryRun ? "Would remove" : "Removed",
+							patientResources.dispositions.getOrDefault("erase", 0), patientIdPart);
+				}
 				patientResources.dispositions.forEach((disposition, count) -> dispositions.merge(disposition, count, Integer::sum));
 				// The tag makes a kept resource findable; only this log says why it was kept.
 				patientResources.kept.forEach(blocker -> LOG.warn("{} {} for manual review while erasing Patient/{}: {}",
@@ -262,7 +268,9 @@ public class ErasureCleanupService implements CleanupService {
 		affected.add("detach", plan.detachments().size());
 		affected.add("tag-deleted-owner", plan.retainedTaskOwners().size());
 
-		if (!dryRun) {
+		if (dryRun) {
+			previewTransactions.executeWithoutResult(status -> eraser.resolveForErasure(resources));
+		} else {
 			final var taskDao = daoRegistry.getResourceDao(Task.class);
 			final List<TaskOwnerTagging.TagAddition> retainedTasks = plan.retainedTaskOwners().stream().map(owner ->
 					TaskOwnerTagging.prepare(taskDao.read(owner.taskId(), new SystemRequestDetails()),
@@ -297,7 +305,6 @@ public class ErasureCleanupService implements CleanupService {
 			eraser.erase(resources, plan.retainedTaskOwners(), blocked);
 			record(DeleteFlowLifecycleEvent.DESTROYED, patientId, trace);
 		}
-		LOG.info("{} {} resources for {}", dryRun ? "Would remove" : "Removed", resources.size(), patientId);
 		return Outcome.ERASED;
 	}
 
@@ -311,14 +318,10 @@ public class ErasureCleanupService implements CleanupService {
 		return withoutUrlSecrets.replaceAll("[\\p{Cntrl}\\u0085\\u2028\\u2029]", " ");
 	}
 
-	/** A deleted resource needs no tag: searches no longer find it and it has no index rows left. */
 	private boolean stillExists(IIdType resourceId) {
-		try {
-			daoRegistry.getResourceDao(resourceId.getResourceType()).read(resourceId, new SystemRequestDetails());
-			return true;
-		} catch (ResourceGoneException gone) {
-			return false;
-		}
+		// A normal read of a deleted blocker marks the shared transaction rollback-only before we can catch it.
+		return !daoRegistry.getResourceDao(resourceId.getResourceType())
+				.readEntity(resourceId, new SystemRequestDetails()).isDeleted();
 	}
 
 	/**
