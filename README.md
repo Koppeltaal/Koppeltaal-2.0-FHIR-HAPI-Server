@@ -42,73 +42,88 @@ installation before reopening traffic. For a failed bootstrap, start again on an
 
 ## Migrate an existing PostgreSQL database from HAPI 8.2 to 9.0
 
-The [HAPI upgrade guide](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html) documents
-backups and explicit migrations. Its `hibernate.hbm2ddl.auto=none` example concerns the older 3.5
-migration. The [9.0.0-1 starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter/blob/f92bae7270959181d4a9cb04b997a9bf7d7d02fc/src/main/resources/application.yaml#L136-L138)
-defaults to `update`. We choose `none` for staging and production because Hibernate tried to convert
-the legacy `hfj_res_ver.res_text` column from `text` to `oid` and build large indexes during startup.
-Both profiles run read-only checks in `require-hapi-9.sql` before JPA starts. They reject the 8.2
-schema. Use the migration results below to verify the entire upgrade.
+Use the [HAPI upgrade guide](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html)
+and its `migrate-database` command. The [migration image](docker/migration/Dockerfile)
+contains the official [HAPI 9.0.0 CLI](https://github.com/hapifhir/hapi-fhir/releases/tag/v9.0.0).
+It runs separately from the server, once per database upgrade. The command uses
+`-d POSTGRES_9_4` (HAPI's driver name for PostgreSQL), `--no-column-shrink` and the default
+selection of tasks. It does not skip version IDs or opt into heavyweight migrations.
 
-**Before merging**, hold automatic deployments or finish the migration during the maintenance
-window. The deployment uses `Recreate`, so a failed startup can leave the service unavailable.
+The [9.0.0-1 starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter/blob/f92bae7270959181d4a9cb04b997a9bf7d7d02fc/src/main/resources/application.yaml#L136-L138)
+defaults to Hibernate schema updates. We set `hibernate.hbm2ddl.auto=none` for staging and
+production because Hibernate attempted a `text` to `oid` conversion of legacy payloads and
+large index builds. Both profiles check required columns before JPA starts.
 
-1. Rehearse on a restricted restore. Before rollout, take a database backup, record the deployed
-   image and stop all writers, including old HAPI replicas and scheduled jobs. Check pending
-   subscriptions and Batch2 work before allowing the new version to process them.
-2. Run the build and dependency check above from this checkout. The migration uses the same
-   HAPI jars as the pinned WAR. Supply `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`
-   and `SPRING_DATASOURCE_PASSWORD` through the environment for the intended database owner.
-   Verify the host and database independently. A restore can have the same database name as production.
-3. Set `EXPECTED_DATABASE_NAME` to the intended database name. This command changes the schema in place.
-   It applies the [HAPI JPA migrations](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html)
-   after 8.2 through 9.0 in the public schema, without optional heavyweight tasks or column shrinking.
+### Release steps
 
-   ```bash
-   java -cp 'target/resolved-libs/*' scripts/MigrateHapi82.java --apply "$EXPECTED_DATABASE_NAME"
-   ```
+1. **Merge and build.** The GitHub mirror sends `master` to GitLab. [Auto DevOps](.gitlab-ci.yml)
+   builds the server and CLI images for that commit. Staging and production each require a
+   manual start. Confirm the pipeline shows a blocking `staging` job and `production_manual`.
+   Cancel any older pending releases. Do not deploy an older pipeline over the new schema.
+2. **Prepare staging.** Rehearse on a restricted restore. Record the deployed image and verify
+   a fresh, restorable backup or recovery point for this environment. Arrange a maintenance
+   window, drain traffic and pause external writers. Check queued subscriptions and Batch2 work.
+   The manual confirmation records the operator's decision. The pipeline does not create a backup.
+3. **Start `staging`.** The [deployment script](.gitlab/migrate.sh) runs a read-only Kubernetes
+   Job against the existing application's secret. It checks the environment, database name, JDBC
+   URL against the incoming release, and the exact set of successful HAPI migration versions.
+   Missing, failed or unexpected history stops the release before scaling down.
+4. **Migrate offline.** For the known 8.2 baseline the script scales HAPI to zero and waits for
+   the pods to exit. A separate Job refuses other connected clients, runs the CLI and verifies the
+   resulting history, required columns, primary key, search UUID width, indexes and constraints.
+   Expect 37 successful tasks and 32 SQL statements on the rehearsed baseline. A second CLI pass
+   must execute zero tasks and zero SQL statements. An already verified 9.0 database skips the
+   scale-down and migration. Ordinary pod restarts never run a database upgrade.
+5. **Validate staging.** On success the normal GitLab Auto Deploy script rolls out HAPI with
+   `Recreate`. Check health, warm up metadata, compare resource, version and large-object counts,
+   and check legacy payload references. Exercise authenticated traffic, guide installation,
+   audit, cleanup on synthetic records, isolated notifications, Batch2 and the ValueSets clients
+   use. Restart once to confirm that only the primary guide is reinstalled. Readiness alone
+   does not cover these checks.
+6. **Promote the same commit.** After staging passes, repeat the backup, traffic and writer
+   checks for production. Start `production_manual` and verify production before reopening traffic.
 
-4. Confirm zero failures and repeat the command. Expect zero executed SQL statements on the second
-   run. Check the primary key on `hfj_resource_modified` includes `resource_type`. Compare resource,
-   version and large-object counts with the baseline. Check invalid indexes and missing payload references.
-5. Start one upgraded replica and check health, metadata, the Koppeltaal guide, authentication,
-   subscriptions and audit logging before reopening traffic. On staging also run cleanup against
-   synthetic records, test notifications with an isolated receiver and restart once to confirm
-   that only the primary guide is installed. Keep the remaining replicas stopped until verification
-   succeeds. Review optional indexes separately.
-6. Check the Batch2 jobs after startup. A fresh guide installation can queue thousands of
-   `PRE_EXPAND_VALUESET` jobs, and a successful health check can precede a job failure. Both
-   deployed profiles use HAPI's database-backed terminology expansion with Hibernate Search
-   disabled. Test the ValueSet filters used by clients on staging.
+The upgrade jobs target the existing GitLab environments with one HAPI Deployment per namespace.
+They require access to Jobs, pods, logs and Deployment scaling. The deployed and incoming
+`SPRING_DATASOURCE_URL` must match and use `jdbc:postgresql://host:port/database`. Keep
+`K8S_SECRET_SPRING_PROFILES_ACTIVE` set to `staging` or `prd` as appropriate.
+The [built-in DB_MIGRATE hook](https://gitlab.com/gitlab-org/cluster-integration/auto-deploy-image/-/blob/v2.143.0/assets/auto-deploy-app/templates/db-migrate-hook.yaml#L1-27)
+uses a shell in the application image and runs before the old pods stop. Leave it unset.
 
-The migration records individual tasks and can commit changes before a later task fails. For rollback,
-stop the upgraded service and restore the matching database backup with the previous image.
-Reconcile any writes accepted after the backup before switching traffic.
+### Failure and recovery
+
+The CLI can record successful migrations on an existing schema without running the required
+DDL ([HAPI #8027](https://github.com/hapifhir/hapi-fhir/issues/8027)). Never populate missing
+history by hand. Compare a restricted copy against the expected baseline and investigate any
+partial migration. The [CLI job](docker/migration/migrate.sh) checks both history and physical schema.
+
+After scale-down, a failed migration leaves HAPI stopped. Keep traffic paused. Inspect the Job
+and database before retrying. Individual tasks can commit before a later failure. Automatic Helm
+rollback is disabled for these deployments because it cannot reverse the schema. If rollback
+is required, stop the new service, restore the affected database to the recorded recovery point
+and deploy the matching previous image. Reconcile any later writes before reopening traffic.
+Avoid restoring unrelated databases in a shared instance.
 
 ## Initialize a new, empty PostgreSQL database
 
-Local development and the smoke test create tables automatically. For a new staging or production
-environment, first verify the host, database name and empty public schema. Keep traffic and all
-other writers stopped. Use the unmodified starter pinned by this checkout once on a private
-Docker network with access to the new database. Supply the datasource variables from the
-migration section and set `PRIVATE_NETWORK` to that network. Leave all HTTP ports unpublished.
+The upgrade jobs require an existing release and migration history. Provision a new environment
+separately. On a private network verify that the intended database has an empty public schema,
+then use the official 9.0.0 CLI once with the database owner's credentials. The following command
+shows the arguments with placeholders. Supply credentials through the deployment secret mechanism.
 
 ```bash
-starter=$(awk '/^FROM hapiproject\/hapi:/ {print $2}' Dockerfile)
-docker run --rm --network "$PRIVATE_NETWORK" \
-  -e SPRING_DATASOURCE_URL -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD \
-  -e SPRING_DATASOURCE_DRIVERCLASSNAME=org.postgresql.Driver \
-  -e SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT=ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect \
-  "$starter"
+java -jar hapi-fhir-cli.jar migrate-database -d POSTGRES_9_4 --no-column-shrink \
+  -u '<jdbc-url>' -n '<database-owner>' -p '<password>'
 ```
 
-Stop that container after successful startup. Start the Koppeltaal image with its normal
-`staging` or `prd` profile and verify the guide installation before opening traffic.
-Never use this bootstrap command on an existing database or a restore.
+Verify the schema before the first application start. Never use this bootstrap procedure on an
+existing installation or a restore. Local development and the smoke test use a disposable database.
 
 ## Upgrade HAPI
 
 1. Bump the `hapiproject/hapi` tag and digest in the `Dockerfile`, and `hapi.starter.image.version` and the parent in `pom.xml`.
+   Update the CLI release and its checksum in `docker/migration/Dockerfile`. Rehearse the new
+   version on a restricted restore before updating the history and schema checks.
 2. Run `scripts/install-starter.sh`, then align `pom.xml` with the starter's embedded pom until `scripts/check-dependencies.sh` passes. Update `scripts/dependency-exceptions.txt` only for reviewed differences. The versions of the two extra jars also appear in the `Dockerfile` and in `scripts/check-dependencies.sh`.
 3. Diff the starter's `application.yaml` with the previous version, and carry over or switch off new settings in `docker/config/`.
-4. Fix the Koppeltaal code where HAPI internals changed, then run `mvn verify` and the smoke test. Where the upgrade changes the wiring on purpose, regenerate the contract snapshots and review their diff.
+4. Fix the Koppeltaal code where HAPI internals changed, then run `mvn verify`, `e2e/migration.sh` and `e2e/smoke.sh`. Where the upgrade changes the wiring on purpose, regenerate the contract snapshots and review their diff.

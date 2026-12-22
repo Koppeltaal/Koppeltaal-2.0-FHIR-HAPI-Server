@@ -1,4 +1,4 @@
--- Fail before JPA starts on an old database. Apply scripts/MigrateHapi82.java offline.
+-- Fail before JPA starts on an old database. Run the offline HAPI CLI job first.
 -- These read-only checks cover required tables and columns across the upgrade.
 SELECT res_type_id FROM hfj_resource_type WHERE false;
 SELECT last_heartbeat FROM bt2_work_chunk WHERE false;
