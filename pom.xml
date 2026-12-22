@@ -6,9 +6,12 @@
     <properties>
         <java.version>17</java.version>
         <!-- The hapiproject/hapi tag the Dockerfile pins; scripts/install-starter.sh installs its classes -->
-        <hapi.starter.image.version>8.2.0-2</hapi.starter.image.version>
-        <clinical-reasoning.version>3.22.0</clinical-reasoning.version>
-        <lucene.version>9.11.1</lucene.version>
+        <hapi.starter.image.version>9.0.0-1</hapi.starter.image.version>
+        <clinical-reasoning.version>4.16.0</clinical-reasoning.version>
+        <spring.ai.version>2.0.2</spring.ai.version>
+        <awaitility.version>4.3.0</awaitility.version>
+        <micrometer.version>1.16.8</micrometer.version>
+        <commons.logging.version>1.3.5</commons.logging.version>
         <!-- CapabilityStatement.date: the build time of this jar, in UTC (nl/koppeltaal/hapi/build-info.properties) -->
         <maven.build.timestamp.format>yyyy-MM-dd'T'HH:mm:ss'Z'</maven.build.timestamp.format>
         <kt2.build.timestamp>${maven.build.timestamp}</kt2.build.timestamp>
@@ -19,7 +22,7 @@
     <parent>
         <groupId>ca.uhn.hapi.fhir</groupId>
         <artifactId>hapi-fhir</artifactId>
-        <version>8.2.0</version>
+        <version>9.0.0</version>
     </parent>
 
     <groupId>nl.koppeltaal</groupId>
@@ -37,17 +40,64 @@
     <dependencyManagement>
        <dependencies>
 
+            <!--
+            HAPI does not manage Micrometer. The BOM keeps all Micrometer modules on one version, including the
+            ones Spring Boot brings in transitively (micrometer-observation, micrometer-jakarta9, ...).
+            -->
+            <dependency>
+               <groupId>io.micrometer</groupId>
+               <artifactId>micrometer-bom</artifactId>
+               <version>${micrometer.version}</version>
+               <type>pom</type>
+               <scope>import</scope>
+           </dependency>
             <dependency>
                <groupId>org.glassfish.jaxb</groupId>
                <artifactId>jaxb-runtime</artifactId>
                <version>2.3.8</version>
+           </dependency>
+            <dependency>
+               <groupId>org.apache.tomcat.embed</groupId>
+               <artifactId>tomcat-embed-core</artifactId>
+               <version>${tomcat_embed_version}</version>
+           </dependency>
+            <dependency>
+               <groupId>org.apache.tomcat.embed</groupId>
+               <artifactId>tomcat-embed-websocket</artifactId>
+               <version>${tomcat_embed_version}</version>
+           </dependency>
+            <dependency>
+               <groupId>org.apache.tomcat.embed</groupId>
+               <artifactId>tomcat-embed-el</artifactId>
+               <version>${tomcat_embed_version}</version>
            </dependency>
        </dependencies>
     </dependencyManagement>
 
     <dependencies>
 
-        <!-- Embedded Tomcat for the tests that boot the starter; at runtime the WAR provides it -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-elasticsearch</artifactId>
+            <version>${spring_boot_version}</version>
+        </dependency>
+        <!-- Spring Boot 4 moved JpaProperties / HibernateJpaAutoConfiguration out of spring-boot-autoconfigure -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-hibernate</artifactId>
+            <version>${spring_boot_version}</version>
+        </dependency>
+        <dependency>
+            <groupId>co.elastic.clients</groupId>
+            <artifactId>elasticsearch-java</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+        </dependency>
+
+        <!-- The boot profile of the pinned starter adds the embedded web server. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
@@ -60,11 +110,6 @@
             <artifactId>hapi-fhir-jpaserver-starter-classes</artifactId>
             <version>${hapi.starter.image.version}</version>
             <scope>test</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>org.postgresql</groupId>
-            <artifactId>postgresql</artifactId>
         </dependency>
 
         <!-- Needed for Email subscriptions -->
@@ -210,7 +255,7 @@
         <dependency>
             <groupId>commons-logging</groupId>
             <artifactId>commons-logging</artifactId>
-            <version>1.2</version>
+            <version>${commons.logging.version}</version>
             <scope>provided</scope>
         </dependency>
 
@@ -231,7 +276,7 @@
             <groupId>com.auth0</groupId>
             <artifactId>java-jwt</artifactId>
             <version>4.5.0</version>
-            <!-- one of the three jars the WAR lacks; the WAR provides its dependencies -->
+            <!-- one of the two jars the WAR lacks; the WAR provides its dependencies -->
             <exclusions>
                 <exclusion>
                     <groupId>*</groupId>
@@ -244,7 +289,7 @@
             <groupId>com.auth0</groupId>
             <artifactId>jwks-rsa</artifactId>
             <version>0.22.1</version>
-            <!-- one of the three jars the WAR lacks; the WAR provides its dependencies -->
+            <!-- one of the two jars the WAR lacks; the WAR provides its dependencies -->
             <exclusions>
                 <exclusion>
                     <groupId>*</groupId>
@@ -279,30 +324,11 @@
             <artifactId>jquery</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.webjars.bower</groupId>
+            <groupId>org.webjars.npm</groupId>
             <artifactId>moment</artifactId>
         </dependency>
 
-        <!-- The lucene-backward-codecs is needed to read old index directories from lucene -->
-        <dependency>
-            <groupId>org.apache.lucene</groupId>
-            <artifactId>lucene-backward-codecs</artifactId>
-            <version>${lucene.version}</version>
-            <!-- one of the three jars the WAR lacks; the WAR provides its dependencies -->
-            <exclusions>
-                <exclusion>
-                    <groupId>*</groupId>
-                    <artifactId>*</artifactId>
-                </exclusion>
-            </exclusions>
-        </dependency>
 
-        <!-- The following dependencies are only needed for automated unit tests, you do not neccesarily need them to run the example. -->
-        <dependency>
-            <groupId>co.elastic.clients</groupId>
-            <artifactId>elasticsearch-java</artifactId>
-            <scope>test</scope>
-        </dependency>
 
         <dependency>
             <groupId>ca.uhn.hapi.fhir</groupId>
@@ -314,6 +340,11 @@
                     <groupId>com.sun.xml.bind</groupId>
                     <artifactId>jaxb-impl</artifactId>
                 </exclusion>
+                <!-- WebSocket 2.1 API shadows the 2.2 API bundled in Tomcat 11's tomcat-embed-websocket -->
+                <exclusion>
+                    <groupId>jakarta.websocket</groupId>
+                    <artifactId>jakarta.websocket-client-api</artifactId>
+                </exclusion>
             </exclusions>
         </dependency>
 
@@ -324,32 +355,15 @@
         </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
-            <artifactId>elasticsearch</artifactId>
+            <artifactId>testcontainers-elasticsearch</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
-            <artifactId>junit-jupiter</artifactId>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>org.junit.platform</groupId>
-            <artifactId>junit-platform-runner</artifactId>
-            <version>1.7.2</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.junit.vintage</groupId>
-            <artifactId>junit-vintage-engine</artifactId>
-            <version>5.7.2</version>
-            <scope>test</scope>
-        </dependency>
-        <dependency>
-            <groupId>org.mockito</groupId>
-            <artifactId>mockito-inline</artifactId>
-            <version>3.12.4</version>
-            <scope>test</scope>
-        </dependency>
+
 
         <!--
         For some reason JavaDoc crashed during site generation unless we have this dependency
@@ -375,6 +389,18 @@
                     <artifactId>*</artifactId>
                 </exclusion>
                 <exclusion>
+                    <groupId>org.eclipse.jetty.ee11</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.eclipse.jetty.ee11.websocket</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.eclipse.jetty.ee</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+                <exclusion>
                     <groupId>org.eclipse.jetty</groupId>
                     <artifactId>*</artifactId>
                 </exclusion>
@@ -388,7 +414,7 @@
         <dependency>
             <groupId>org.awaitility</groupId>
             <artifactId>awaitility</artifactId>
-            <version>4.2.0</version>
+            <version>${awaitility.version}</version>
             <scope>test</scope>
         </dependency>
 
@@ -408,30 +434,37 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-core</artifactId>
-            <version>1.13.3</version>
         </dependency>
 
         <!-- https://mvnrepository.com/artifact/io.micrometer/micrometer-registry-prometheus -->
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
-            <version>1.13.3</version>
-        </dependency>
-
-        <!-- https://mvnrepository.com/artifact/io.micrometer/micrometer-registry-prometheus-simpleclient -->
-        <dependency>
-            <groupId>io.micrometer</groupId>
-            <artifactId>micrometer-registry-prometheus-simpleclient</artifactId>
-            <version>1.13.3</version>
         </dependency>
 
 
         <dependency>
             <groupId>com.zaxxer</groupId>
             <artifactId>HikariCP</artifactId>
-            <version>5.0.1</version>
+            <version>7.0.2</version>
         </dependency>
 
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-mcp</artifactId>
+            <version>${spring.ai.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-starter-mcp-server</artifactId>
+            <version>${spring.ai.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-test</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -459,17 +492,17 @@
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-dependency-plugin</artifactId>
-                    <version>3.6.0</version>
+                    <version>3.9.0</version>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
-                    <version>3.4.0</version>
+                    <version>3.6.1</version>
                     <dependencies>
                         <dependency>
                             <groupId>org.apache.maven.surefire</groupId>
                             <artifactId>surefire-junit-platform</artifactId>
-                            <version>3.4.0</version>
+                            <version>3.6.1</version>
                         </dependency>
                     </dependencies>
                 </plugin>
@@ -500,7 +533,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.13.0</version>
+                <version>3.16.0</version>
                 <configuration>
                     <release>${java.version}</release>
                 </configuration>
@@ -539,10 +572,6 @@
                                 <artifactItem>
                                     <groupId>com.auth0</groupId>
                                     <artifactId>jwks-rsa</artifactId>
-                                </artifactItem>
-                                <artifactItem>
-                                    <groupId>org.apache.lucene</groupId>
-                                    <artifactId>lucene-backward-codecs</artifactId>
                                 </artifactItem>
                             </artifactItems>
                         </configuration>

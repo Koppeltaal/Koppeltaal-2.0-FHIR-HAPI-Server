@@ -12,6 +12,7 @@ import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import nl.koppeltaal.hapi.util.TraceHeaders;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
@@ -159,7 +160,7 @@ class RetainedTaskOwnerJpaTest extends BaseJpaR4Test {
 
 	private void tag(Fixture fixture) {
 		var addition = TaskOwnerTagging.prepare(read(fixture.taskId()), fixture.owner().getValue());
-		myTaskDao.metaAddOperation(addition.taskId(), addition.meta(), new SystemRequestDetails());
+		addition.apply(myTaskDao, TraceHeaders.newTrace());
 	}
 
 	private void transact(Runnable action) {

@@ -4,7 +4,7 @@ import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.api.Hook;
 import ca.uhn.fhir.interceptor.api.Interceptor;
 import ca.uhn.fhir.interceptor.api.Pointcut;
-import ca.uhn.fhir.interceptor.model.RequestPartitionId;
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import nl.koppeltaal.hapi.dto.AuditEventDto;
@@ -39,13 +39,16 @@ public class AuditEventSubscriptionInterceptor extends AbstractAuditEventInterce
   private static final Logger LOG = LoggerFactory.getLogger(AuditEventSubscriptionInterceptor.class);
   protected final FhirContext fhirContext;
   private final RequestIdHolder requestIdHolder;
+  private final PartitionSettings partitionSettings;
   private final IFhirResourceDao<Subscription> subscriptionDao;
 
   public AuditEventSubscriptionInterceptor(DaoRegistry daoRegistry, AuditEventService auditEventService,
-                                           FhirContext fhirContext, RequestIdHolder requestIdHolder) {
+                                           FhirContext fhirContext, RequestIdHolder requestIdHolder,
+                                           PartitionSettings partitionSettings) {
     super(auditEventService, daoRegistry);
     this.fhirContext = fhirContext;
     this.requestIdHolder = requestIdHolder;
+    this.partitionSettings = partitionSettings;
     this.subscriptionDao = daoRegistry.getSubscriptionDao();
   }
 
@@ -138,6 +141,6 @@ public class AuditEventSubscriptionInterceptor extends AbstractAuditEventInterce
   private SystemRequestDetails newSystemRequestDetails() {
     return
       new SystemRequestDetails()
-        .setRequestPartitionId(RequestPartitionId.defaultPartition());
+        .setRequestPartitionId(partitionSettings.getDefaultRequestPartitionId());
   }
 }

@@ -3,14 +3,12 @@ package nl.koppeltaal.hapi.subscription;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ca.uhn.fhir.jpa.starter.Application;
-import ca.uhn.fhir.jpa.subscription.channel.subscription.SubscriptionDeliveryHandlerFactory;
-import ca.uhn.fhir.jpa.subscription.match.matcher.subscriber.SubscriptionMatchingSubscriber;
+import ca.uhn.fhir.jpa.subscription.channel.subscription.SubscriptionDeliveryListenerFactory;
+import ca.uhn.fhir.jpa.subscription.match.matcher.subscriber.SubscriptionMatchingListener;
 import ca.uhn.fhir.jpa.subscription.model.CanonicalSubscriptionChannelType;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.messaging.MessageHandler;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /** HAPI looks both beans up itself, so only the running application shows that it really uses ours. */
@@ -26,21 +24,21 @@ import org.springframework.test.util.ReflectionTestUtils;
 class SubscriptionErrorWiringTest {
 
 	@Autowired
-	private SubscriptionMatchingSubscriber matchingSubscriber;
+	private SubscriptionMatchingListener matchingListener;
 
 	@Autowired
-	private SubscriptionDeliveryHandlerFactory deliveryHandlerFactory;
+	private SubscriptionDeliveryListenerFactory deliveryListenerFactory;
 
 	@Test
 	void hapisMatchingLoopUsesTheErrorIsolatingMatcher() {
-		assertThat(ReflectionTestUtils.getField(matchingSubscriber, "mySubscriptionMatcher"))
+		assertThat(ReflectionTestUtils.getField(matchingListener, "mySubscriptionMatcher"))
 				.isInstanceOf(ErrorIsolatingSubscriptionMatcher.class);
 	}
 
 	@Test
 	void hapiDeliversThroughANewKoppeltaalRestHookSubscriberEachTime() {
-		Optional<MessageHandler> first = deliveryHandlerFactory.createDeliveryHandler(CanonicalSubscriptionChannelType.RESTHOOK);
-		Optional<MessageHandler> second = deliveryHandlerFactory.createDeliveryHandler(CanonicalSubscriptionChannelType.RESTHOOK);
+		var first = deliveryListenerFactory.createDeliveryListener(CanonicalSubscriptionChannelType.RESTHOOK);
+		var second = deliveryListenerFactory.createDeliveryListener(CanonicalSubscriptionChannelType.RESTHOOK);
 
 		assertThat(first).get().isInstanceOf(KoppeltaalRestHookSubscriber.class);
 		assertThat(second).get().isNotSameAs(first.get());

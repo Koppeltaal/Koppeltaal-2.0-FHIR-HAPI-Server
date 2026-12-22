@@ -1,31 +1,40 @@
 management:
   #The following configuration will enable the actuator endpoints at /actuator/health, /actuator/info, /actuator/prometheus
   endpoints:
-    enabled-by-default: false
+    access:
+      default: none
     web:
       exposure:
         include: 'info,health,prometheus,metrics' # or '*' for all'
   endpoint:
     info:
-      enabled: true
+      access: read_only
     metrics:
-      enabled: true
+      access: read_only
     health:
-      enabled: true
+      access: read_only
       probes:
         enabled: true
       group:
         liveness:
           include:
             - livenessState
+        readiness:
+          include:
             - readinessState
     prometheus:
-      enabled: true
+      access: read_only
   prometheus:
     metrics:
       export:
         enabled: true
 spring:
+  ai:
+    mcp:
+      server:
+        enabled: false
+  autoconfigure:
+    exclude: org.springframework.boot.elasticsearch.autoconfigure.ElasticsearchRestClientAutoConfiguration
   main:
     allow-circular-references: true
     allow-bean-definition-overriding: true

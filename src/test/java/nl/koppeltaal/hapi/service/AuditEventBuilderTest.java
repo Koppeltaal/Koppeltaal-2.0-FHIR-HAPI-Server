@@ -1,5 +1,6 @@
 package nl.koppeltaal.hapi.service;
 
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
@@ -62,7 +63,7 @@ public class AuditEventBuilderTest {
     }
 
     FhirServerAuditLogConfiguration fhirServerAuditLogConfiguration = new FhirServerAuditLogConfiguration();
-    auditEventBuilder = new AuditEventBuilder(daoRegistry, fhirServerAuditLogConfiguration);
+    auditEventBuilder = new AuditEventBuilder(daoRegistry, fhirServerAuditLogConfiguration, new PartitionSettings());
     auditEventBuilder.init();
   }
 

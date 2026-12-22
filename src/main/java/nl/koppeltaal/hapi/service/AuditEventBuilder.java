@@ -1,5 +1,6 @@
 package nl.koppeltaal.hapi.service;
 
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
@@ -56,9 +57,12 @@ public class AuditEventBuilder {
 	private final FhirServerAuditLogConfiguration fhirServerAuditLogConfiguration;
 	private final IFhirResourceDao<Device> deviceDao;
 
-	private  Device self;
+	private final PartitionSettings partitionSettings;
+	private Device self;
 
-	public AuditEventBuilder(DaoRegistry daoRegistry, FhirServerAuditLogConfiguration fhirServerAuditLogConfiguration) {
+	public AuditEventBuilder(DaoRegistry daoRegistry, FhirServerAuditLogConfiguration fhirServerAuditLogConfiguration,
+			PartitionSettings partitionSettings) {
+		this.partitionSettings = partitionSettings;
 		this.deviceDao = daoRegistry.getResourceDao(Device.class);
 		this.fhirServerAuditLogConfiguration = fhirServerAuditLogConfiguration;
 	}
@@ -269,7 +273,7 @@ public class AuditEventBuilder {
 
     SystemRequestDetails theRequestDetails = new SystemRequestDetails();
     theRequestDetails.setRequestPartitionId(
-      RequestPartitionId.defaultPartition(LocalDate.now())
+      RequestPartitionId.fromPartitionId(partitionSettings.getDefaultPartitionId(), LocalDate.now())
     );
 
     DaoMethodOutcome outcome = deviceDao.update(myDevice, theRequestDetails);

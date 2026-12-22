@@ -5,8 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ca.uhn.fhir.jpa.partition.IRequestPartitionHelperSvc;
-import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
+import nl.koppeltaal.hapi.bean.BaseKoppeltaalResolverJpaTest;
+import nl.koppeltaal.hapi.cleanup.ReviewTagRequestDetails;
+import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.server.exceptions.UnprocessableEntityException;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.CareTeam;
@@ -25,7 +28,7 @@ import org.springframework.beans.factory.annotation.Autowired;
  * The erase run tags a Task it keeps for manual review through HAPI's own $meta-add, which re-fires the update hooks
  * on the stored Task. The legacy Tasks below predate the validation, so they are stored before it is registered.
  */
-class PatientAssignmentValidationJpaTest extends BaseJpaR4Test {
+class PatientAssignmentValidationJpaTest extends BaseKoppeltaalResolverJpaTest {
 
 	@Autowired
 	private IRequestPartitionHelperSvc partitions;
@@ -71,6 +74,10 @@ class PatientAssignmentValidationJpaTest extends BaseJpaR4Test {
 		myStorageSettings.setEnforceReferentialIntegrityOnDelete(false);
 		myDaoRegistry.getResourceDao(CareTeam.class).delete(team, new SystemRequestDetails());
 
+		assertThatThrownBy(() -> myTaskDao.metaAddOperation(task, reviewTag(), new SystemRequestDetails(),
+				new TransactionDetails())).isInstanceOf(InvalidRequestException.class).hasMessageContaining("Task.owner");
+		assertThatThrownBy(() -> myTaskDao.metaAddOperation(task, reviewTag(), new ReviewTagRequestDetails(team),
+				new TransactionDetails())).isInstanceOf(InvalidRequestException.class).hasMessageContaining("Task.owner");
 		assertThatCode(() -> tag(task)).doesNotThrowAnyException();
 	}
 
@@ -92,9 +99,13 @@ class PatientAssignmentValidationJpaTest extends BaseJpaR4Test {
 	}
 
 	private void tag(IIdType task) {
+		myTaskDao.metaAddOperation(task, reviewTag(), new ReviewTagRequestDetails(task), new TransactionDetails());
+	}
+
+	private static Meta reviewTag() {
 		Meta review = new Meta();
 		review.addTag("http://hl7.org/fhir/issue-type", "deleted", "Deleted");
-		myTaskDao.metaAddOperation(task, review, new SystemRequestDetails());
+		return review;
 	}
 
 	private static Task task(IIdType beneficiary, IIdType owner) {

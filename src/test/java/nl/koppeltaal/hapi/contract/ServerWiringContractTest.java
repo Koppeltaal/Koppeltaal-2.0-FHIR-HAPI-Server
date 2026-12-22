@@ -4,11 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.context.support.ValueSetExpansionOptions;
 import ca.uhn.fhir.interceptor.api.IBaseInterceptorBroadcaster.IInvoker;
 import ca.uhn.fhir.interceptor.api.IInterceptorService;
 import ca.uhn.fhir.interceptor.api.Pointcut;
 import ca.uhn.fhir.interceptor.executor.BaseInterceptorService;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.jpa.api.dao.IFhirResourceDaoValueSet;
 import ca.uhn.fhir.jpa.interceptor.CascadingDeleteInterceptor;
 import ca.uhn.fhir.jpa.interceptor.validation.IRepositoryValidatingRule;
 import ca.uhn.fhir.jpa.interceptor.validation.RepositoryValidatingInterceptor;
@@ -31,14 +33,18 @@ import java.util.Properties;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 import org.hl7.fhir.r4.model.CapabilityStatement;
+import org.hl7.fhir.r4.model.CodeSystem;
 import org.hl7.fhir.r4.model.Device;
+import org.hl7.fhir.r4.model.Enumerations.PublicationStatus;
+import org.hl7.fhir.r4.model.ValueSet;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Pins the server's wiring with production's switches (profile "contract"): the hook order per registry and pointcut,
@@ -77,10 +83,32 @@ class ServerWiringContractTest {
   @Autowired
   private IFhirResourceDao<Device> deviceDao;
 
-  @MockBean
+  @Autowired
+  private IFhirResourceDao<CodeSystem> codeSystemDao;
+
+  @Autowired
+  private IFhirResourceDaoValueSet<ValueSet> valueSetDao;
+
+  @MockitoBean
   private Oauth2AccessTokenService oauth2AccessTokenService; // keeps the JWKS endpoint out; no request here needs a token
 
   private final HttpClient http = HttpClient.newHttpClient();
+
+  @Test
+  void expandAStoredCodeSystemWithoutHibernateSearch() {
+    String url = "https://example.org/CodeSystem/no-search-index";
+    CodeSystem system = new CodeSystem().setUrl(url).setStatus(PublicationStatus.ACTIVE)
+      .setContent(CodeSystem.CodeSystemContentMode.COMPLETE);
+    system.addConcept().setCode("example");
+    codeSystemDao.create(system, new SystemRequestDetails());
+
+    ValueSet input = new ValueSet();
+    input.getCompose().addInclude().setSystem(url);
+    var result = valueSetDao.expand(input, new ValueSetExpansionOptions());
+
+    assertEquals(1, result.getExpansion().getContains().size());
+    assertEquals("example", result.getExpansion().getContainsFirstRep().getCode());
+  }
 
   @Test
   void interceptorsRunInTheRecordedOrder() throws Exception {
@@ -141,6 +169,26 @@ class ServerWiringContractTest {
     String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
     assertTrue(UUID_FORMAT.matcher(requestId).matches(), "request id " + requestId);
     assertEquals("client-request-1", response.headers().firstValue("X-Correlation-Id").orElse(null));
+  }
+
+  @Test
+  void bothSmartDiscoveryRoutesReturnTheConfiguredTokenEndpoint() throws Exception {
+    JsonMapper mapper = new JsonMapper();
+    for (String route : List.of("/fhir/DEFAULT/.well-known/smart-configuration", "/smart-configuration")) {
+      HttpResponse<String> response = get(route, Map.of());
+      assertEquals(200, response.statusCode(), route);
+      assertEquals("http://127.0.0.1:8083/oauth2/token", mapper.readTree(response.body()).path("token_endpoint").asString(), route);
+    }
+  }
+
+  @Test
+  void theStarterDoesNotExposeAnMcpServer() throws Exception {
+    for (String route : List.of("/mcp", "/mcp/messages")) {
+      HttpRequest request = HttpRequest.newBuilder(uri(route))
+        .header("Content-Type", "application/json")
+        .POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+      assertEquals(404, http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode(), route);
+    }
   }
 
   @Test

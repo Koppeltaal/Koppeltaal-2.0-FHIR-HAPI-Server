@@ -1,7 +1,7 @@
 package nl.koppeltaal.hapi.subscription;
 
 import ca.uhn.fhir.i18n.Msg;
-import ca.uhn.fhir.jpa.subscription.match.deliver.resthook.SubscriptionDeliveringRestHookSubscriber;
+import ca.uhn.fhir.jpa.subscription.match.deliver.resthook.SubscriptionDeliveringRestHookListener;
 import ca.uhn.fhir.jpa.subscription.model.CanonicalSubscription;
 import ca.uhn.fhir.jpa.subscription.model.ResourceDeliveryMessage;
 import ca.uhn.fhir.rest.api.RequestTypeEnum;
@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  * notification is counted, so a Subscription that keeps failing goes to status error ({@link SubscriptionFailureTracker}).
  * Deliveries with a payload are HAPI's and not counted.
  */
-public class KoppeltaalRestHookSubscriber extends SubscriptionDeliveringRestHookSubscriber {
+public class KoppeltaalRestHookSubscriber extends SubscriptionDeliveringRestHookListener {
 
 	private static final Logger LOG = LoggerFactory.getLogger(KoppeltaalRestHookSubscriber.class);
 

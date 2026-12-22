@@ -6,6 +6,7 @@ import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
 import ca.uhn.fhir.jpa.dao.expunge.ResourceTableFKProvider;
 import ca.uhn.fhir.jpa.delete.batch2.DeleteExpungeSqlBuilder;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
+import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceLink;
 
@@ -38,9 +39,9 @@ public class DeleteExpungeSqlBuilderOverride extends DeleteExpungeSqlBuilder {
 
 	public DeleteExpungeSqlBuilderOverride(ResourceTableFKProvider resourceTableFKProvider,
 			JpaStorageSettings storageSettings, IIdHelperService<JpaPid> idHelper, IResourceLinkDao resourceLinkDao,
-			PartitionSettings partitionSettings) {
+			PartitionSettings partitionSettings, DialectSvc dialectSvc) {
 
-		super(resourceTableFKProvider, storageSettings, idHelper, resourceLinkDao, partitionSettings);
+		super(resourceTableFKProvider, storageSettings, idHelper, resourceLinkDao, partitionSettings, dialectSvc);
 	}
 
 	@Override

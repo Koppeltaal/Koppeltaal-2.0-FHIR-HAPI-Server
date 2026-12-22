@@ -38,6 +38,6 @@ echo "the jar holds the auto-configuration and only Koppeltaal classes"
 [ -d target/extra-libs ] || { echo "target/extra-libs is missing; run mvn verify first" >&2; exit 1; }
 EXTRAS="$(find target/extra-libs -mindepth 1 -maxdepth 1 -type f -name '*.jar' -exec basename {} \; | LC_ALL=C sort | tr '\n' ' ')"
 ALL="$(ls -A target/extra-libs | wc -l | tr -d ' ')"
-[ "$EXTRAS" = "java-jwt-4.5.0.jar jwks-rsa-0.22.1.jar lucene-backward-codecs-9.11.1.jar " ] && [ "$ALL" = "3" ] \
+[ "$EXTRAS" = "java-jwt-4.5.0.jar jwks-rsa-0.22.1.jar " ] && [ "$ALL" = "2" ] \
   || { echo "unexpected target/extra-libs: $(ls -A target/extra-libs | tr '\n' ' ')"; exit 1; }
-echo "extra-libs holds exactly the three extras"
+echo "extra-libs holds exactly the two extras"

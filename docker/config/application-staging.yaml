@@ -1,6 +1,13 @@
 spring:
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:nl/koppeltaal/hapi/require-hapi-9.sql
+      data-locations: []
   jpa:
     properties:
+      # Apply the HAPI migration before rollout. Hibernate must leave legacy payloads and large indexes alone.
+      hibernate.hbm2ddl.auto: none
       hibernate.search.enabled: false
 
 fhir:

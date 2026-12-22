@@ -4,6 +4,7 @@ import ca.uhn.fhir.batch2.config.Batch2JobRegisterer;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.interceptor.api.IInterceptorBroadcaster;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
+import ca.uhn.fhir.jpa.dao.data.INpmPackageVersionDao;
 import ca.uhn.fhir.jpa.delete.ThreadSafeResourceDeleterSvc;
 import ca.uhn.fhir.jpa.interceptor.validation.RepositoryValidatingInterceptor;
 import ca.uhn.fhir.jpa.interceptor.validation.RepositoryValidatingRuleBuilder;
@@ -30,6 +31,8 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.http.HttpHeaders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.cors.CorsConfiguration;
 
 /**
@@ -103,8 +106,12 @@ public class StarterReplacementConfig {
   @Bean("koppeltaalPackageInstaller")
   @Primary
   public IPackageInstallerSvc koppeltaalPackageInstaller(PackageInstallerWithExclusionSvcImpl installer,
-      Batch2JobRegisterer batch2JobRegisterer, Environment environment) {
+      Batch2JobRegisterer batch2JobRegisterer, Environment environment, INpmPackageVersionDao packageVersions,
+      PlatformTransactionManager transactionManager) {
     batch2JobRegisterer.start();
+    // The repository requires a transaction. HAPI's installPackage must run outside it.
+    var lookup = new TransactionTemplate(transactionManager);
+    lookup.setReadOnly(true);
     Binder binder = Binder.get(environment);
     Map<String, PackageInstallationSpec> guides = binder
       .bind("koppeltaal.implementationguides", Bindable.mapOf(String.class, PackageInstallationSpec.class))
@@ -128,6 +135,13 @@ public class StarterReplacementConfig {
         "CapabilityStatement", "OperationDefinition", "ConceptMap", "NamingSystem");
       // so the installed version is queryable at runtime
       guide.addInstallResourceTypes("ImplementationGuide");
+      // KOP-770: replay the primary guide on restart, but avoid reinstalling its dependencies.
+      if (guide.isFetchDependencies() && !guide.isDryRun()
+          && guide.getInstallMode() == PackageInstallationSpec.InstallModeEnum.STORE_AND_INSTALL
+          && lookup.execute(status ->
+              packageVersions.findByPackageIdAndVersion(guide.getName(), guide.getVersion()).isPresent())) {
+        guide.setFetchDependencies(false);
+      }
       installer.install(guide);
     });
     return installer;

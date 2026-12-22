@@ -2,7 +2,9 @@
 
 ## Project Overview
 
-This is a HAPI FHIR Server (version 8.2.0) deployment for the Koppeltaal 2.0 project. It serves as the central FHIR repository for the Dutch healthcare integration platform.
+This is a HAPI FHIR Server (version 9.0.0) deployment for the Koppeltaal 2.0 project. It serves as the central FHIR repository for the Dutch healthcare integration platform.
+
+Follow the [database upgrade and bootstrap instructions](README.md#migrate-an-existing-postgresql-database-from-hapi-82-to-90) before deploying a new version to staging or production.
 
 The HAPI starter runs unmodified; all Koppeltaal code is an extension jar on top of it, described in `README.md`.
 
