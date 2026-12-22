@@ -5,6 +5,8 @@ import ca.uhn.fhir.jpa.dao.index.DaoResourceLinkResolver;
 import ca.uhn.fhir.jpa.model.cross.IResourceLookup;
 import ca.uhn.fhir.jpa.searchparam.extractor.PathAndRef;
 import nl.koppeltaal.hapi.cleanup.ErasureRequestDetails;
+import nl.koppeltaal.hapi.cleanup.ReviewTagRequestDetails;
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import ca.uhn.fhir.i18n.Msg;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
@@ -41,6 +43,9 @@ import org.slf4j.LoggerFactory;
  * keeps its references. Refusing the write over that would roll back an unrelated patient's erase.
  * </p>
  *
+ * The same rule applies to $meta-add for the specific resource marked for review by the erase run.
+ * HAPI reindexes that resource even if the tag is already present.
+ *
  * <p>Registered in place of HAPI's bean by the
  * {@link nl.koppeltaal.hapi.config.DaoResourceLinkResolverOverrideRegistrar}.</p>
  */
@@ -53,6 +58,7 @@ public class DaoResourceLinkResolverOverride<T extends IResourcePersistentId<?>>
 
   @Override
   public IResourceLookup findTargetResource(
+    IBaseResource theSourceResource,
     @Nonnull RequestPartitionId theRequestPartitionId,
     String theSourceResourceName,
     PathAndRef thePathAndRef,
@@ -81,16 +87,21 @@ public class DaoResourceLinkResolverOverride<T extends IResourcePersistentId<?>>
     }
 
     if (isAuditedEntityPath(sourcePath)) {
-      return findUnlessMissing(theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails,
+      return findUnlessMissing(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails,
         "Recording an AuditEvent for [{}], which does not resolve - custom KT2 addition!");
     }
 
+    if (theRequest instanceof ReviewTagRequestDetails review && review.targets(theSourceResource)) {
+      return findUnlessMissing(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef,
+        theRequest, theTransactionDetails, "Tagging a retained resource with an unresolved reference to [{}]");
+    }
+
     if (theRequest instanceof ErasureRequestDetails && StringUtils.equals("CareTeam", theSourceResourceName)) {
-      return findUnlessMissing(theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails,
+      return findUnlessMissing(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails,
         "Detaching a kept CareTeam that still names [{}], which does not resolve - custom KT2 addition!");
     }
 
-    return findTargetResourceInHapi(theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
+    return findTargetResourceInHapi(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
   }
 
   /** Every path the entity reference is indexed along, type-specific variants included. */
@@ -105,6 +116,7 @@ public class DaoResourceLinkResolverOverride<T extends IResourcePersistentId<?>>
    * complaint and still stands.
    */
   private IResourceLookup findUnlessMissing(
+    IBaseResource theSourceResource,
     RequestPartitionId theRequestPartitionId,
     String theSourceResourceName,
     PathAndRef thePathAndRef,
@@ -113,7 +125,7 @@ public class DaoResourceLinkResolverOverride<T extends IResourcePersistentId<?>>
     String theLogMessage) {
 
     try {
-      return findTargetResourceInHapi(theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
+      return findTargetResourceInHapi(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
     } catch (InvalidRequestException e) {
       if (!isMissingTarget(e)) {
         throw e;
@@ -125,13 +137,14 @@ public class DaoResourceLinkResolverOverride<T extends IResourcePersistentId<?>>
 
   /** What HAPI itself makes of the reference. Separated so a test can stand in for it. */
   IResourceLookup findTargetResourceInHapi(
+    IBaseResource theSourceResource,
     RequestPartitionId theRequestPartitionId,
     String theSourceResourceName,
     PathAndRef thePathAndRef,
     RequestDetails theRequest,
     TransactionDetails theTransactionDetails) {
 
-    return super.findTargetResource(theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
+    return super.findTargetResource(theSourceResource, theRequestPartitionId, theSourceResourceName, thePathAndRef, theRequest, theTransactionDetails);
   }
 
   private static boolean isMissingTarget(InvalidRequestException e) {

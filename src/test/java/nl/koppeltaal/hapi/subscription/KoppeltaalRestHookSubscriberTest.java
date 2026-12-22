@@ -17,8 +17,10 @@ import ca.uhn.fhir.jpa.subscription.model.ResourceDeliveryMessage;
 import ca.uhn.fhir.rest.client.api.IHttpRequest;
 import ca.uhn.fhir.rest.client.api.IHttpResponse;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,24 +43,27 @@ class KoppeltaalRestHookSubscriberTest {
 		subscriber.setFhirContextForUnitTest(FhirContext.forR4Cached());
 		endpoint = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 		for (int status : new int[] {200, 302, 404, 500}) {
-			endpoint.createContext("/" + status, exchange -> {
-				exchange.sendResponseHeaders(status, -1);
-				exchange.close();
-			});
+			endpoint.createContext("/" + status, exchange -> respond(exchange, status));
 		}
 		for (int status : new int[] {302, 303}) {
 			endpoint.createContext("/redirect-" + status, exchange -> {
 				exchange.getResponseHeaders().add("Location", url("redirect-target"));
-				exchange.sendResponseHeaders(status, -1);
-				exchange.close();
+				respond(exchange, status);
 			});
 		}
 		endpoint.createContext("/redirect-target", exchange -> {
 			redirectTargetCalls.incrementAndGet();
-			exchange.sendResponseHeaders(500, -1);
-			exchange.close();
+			respond(exchange, 500);
 		});
 		endpoint.start();
+	}
+
+	private static void respond(HttpExchange exchange, int status) throws IOException {
+		try (exchange) {
+			exchange.getRequestBody().transferTo(OutputStream.nullOutputStream());
+			exchange.getResponseHeaders().set("Connection", "close");
+			exchange.sendResponseHeaders(status, -1);
+		}
 	}
 
 	@AfterEach

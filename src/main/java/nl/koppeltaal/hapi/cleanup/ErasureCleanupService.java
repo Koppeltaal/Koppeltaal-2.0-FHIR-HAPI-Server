@@ -5,6 +5,7 @@ import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import nl.koppeltaal.hapi.util.DeleteFlowTaskUtil;
 import nl.koppeltaal.hapi.util.TraceHeaders;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import jakarta.persistence.EntityManager;
@@ -284,12 +285,14 @@ public class ErasureCleanupService implements CleanupService {
 				careTeamDao.update(retainedTeam, trace.applyTraceIdTo(new ErasureRequestDetails()));
 			}
 			for (TaskOwnerTagging.TagAddition update : retainedTasks) {
-				taskDao.metaAddOperation(update.taskId(), update.meta(), trace.applyTraceIdTo(new SystemRequestDetails()));
+				taskDao.metaAddOperation(update.taskId(), update.meta(),
+						trace.applyTraceIdTo(new ReviewTagRequestDetails(update.taskId())), new TransactionDetails());
 			}
 			// The same tag as a retained Task, so a blocked resource can be found for its review.
 			for (IIdType resource : reviewTags) {
 				daoRegistry.getResourceDao(resource.getResourceType()).metaAddOperation(resource,
-						TaskOwnerTagging.deletedReferenceTag(), trace.applyTraceIdTo(new SystemRequestDetails()));
+						TaskOwnerTagging.deletedReferenceTag(), trace.applyTraceIdTo(new ReviewTagRequestDetails(resource)),
+						new TransactionDetails());
 			}
 			// All of it commits together or none of it does. Completing the Tasks
 			// outside the erase would strand the cycle: a later failure leaves them

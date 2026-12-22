@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import ca.uhn.fhir.jpa.test.BaseJpaR4Test;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
+import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.param.TokenParam;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 import ca.uhn.fhir.rest.server.exceptions.ResourceNotFoundException;
@@ -159,7 +160,7 @@ class RetainedTaskOwnerJpaTest extends BaseJpaR4Test {
 
 	private void tag(Fixture fixture) {
 		var addition = TaskOwnerTagging.prepare(read(fixture.taskId()), fixture.owner().getValue());
-		myTaskDao.metaAddOperation(addition.taskId(), addition.meta(), new SystemRequestDetails());
+		myTaskDao.metaAddOperation(addition.taskId(), addition.meta(), new ReviewTagRequestDetails(addition.taskId()), new TransactionDetails());
 	}
 
 	private void transact(Runnable action) {

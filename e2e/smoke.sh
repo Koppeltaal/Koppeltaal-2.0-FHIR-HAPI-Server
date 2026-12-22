@@ -54,6 +54,7 @@ for _ in $(seq 1 120); do
   sleep 5
 done
 
+expect "MCP endpoint disabled" 404 "http://localhost:$KT2_E2E_PORT/mcp/messages"
 expect "CapabilityStatement" 200 "$BASE_URL/metadata" '.resourceType == "CapabilityStatement"'
 expect "SMART configuration" 200 "$BASE_URL/.well-known/smart-configuration" '.token_endpoint != null'
 expect "Koppeltaal ImplementationGuide installed" 200 "$BASE_URL/ImplementationGuide" \

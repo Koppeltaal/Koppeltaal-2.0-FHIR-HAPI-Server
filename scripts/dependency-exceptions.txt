@@ -3,15 +3,17 @@
 #
 # Only in the WAR: our pom drops the two drivers; the Boot repackager adds jarmode-tools.
 war h2-2.3.232.jar
-war mssql-jdbc-12.4.2.jre11.jar
-war spring-boot-jarmode-tools-3.3.11.jar
-# Only in this build: the extension's three libraries, and the manifest-only starters the repackager leaves out.
+war mssql-jdbc-13.4.0.jre11.jar
+war spring-boot-jarmode-tools-4.0.9.jar
+# Only in this build: the two authentication libraries and the empty starter jars omitted by the repackager.
 ours java-jwt-4.5.0.jar
 ours jwks-rsa-0.22.1.jar
-ours lucene-backward-codecs-9.11.1.jar
-ours spring-boot-starter-3.3.11.jar
-ours spring-boot-starter-actuator-3.3.11.jar
-ours spring-boot-starter-json-3.3.11.jar
-ours spring-boot-starter-logging-3.3.11.jar
-ours spring-boot-starter-tomcat-3.3.11.jar
-ours spring-boot-starter-web-3.3.11.jar
+ours spring-boot-starter-4.0.9.jar
+ours spring-boot-starter-actuator-4.0.9.jar
+ours spring-boot-starter-data-elasticsearch-4.0.9.jar
+ours spring-boot-starter-jackson-4.0.9.jar
+ours spring-boot-starter-logging-4.0.9.jar
+ours spring-boot-starter-micrometer-metrics-4.0.9.jar
+ours spring-boot-starter-tomcat-4.0.9.jar
+ours spring-boot-starter-tomcat-runtime-4.0.9.jar
+ours spring-boot-starter-web-4.0.9.jar

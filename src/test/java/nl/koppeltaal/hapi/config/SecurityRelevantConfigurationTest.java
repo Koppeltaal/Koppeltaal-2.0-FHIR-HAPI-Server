@@ -27,7 +27,8 @@ class SecurityRelevantConfigurationTest {
 
   private static final List<String> DISABLED_FEATURES = List.of(
     "hapi.fhir.expunge_enabled",
-    "hapi.fhir.allow_multiple_delete"
+    "hapi.fhir.allow_multiple_delete",
+    "spring.ai.mcp.server.enabled"
   );
 
   @Test
@@ -47,6 +48,15 @@ class SecurityRelevantConfigurationTest {
       for (String feature : DISABLED_FEATURES) {
         assertNotEquals("true", configuration.getProperty(feature), feature + " must not be enabled in " + profile);
       }
+    }
+  }
+
+  @Test
+  void deployedProfilesRequireExplicitSchemaMigration() {
+    for (String profile : List.of("staging", "prd")) {
+      Properties configuration = loadAll("docker/config/application.yaml",
+        "docker/config/application-" + profile + ".yaml");
+      assertEquals("none", configuration.getProperty("spring.jpa.properties.hibernate.hbm2ddl.auto"), profile);
     }
   }
 

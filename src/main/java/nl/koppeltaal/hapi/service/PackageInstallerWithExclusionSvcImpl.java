@@ -23,18 +23,15 @@ import ca.uhn.fhir.context.*;
 import ca.uhn.fhir.context.support.IValidationSupport;
 import ca.uhn.fhir.context.support.ValidationSupportContext;
 import ca.uhn.fhir.i18n.Msg;
-import ca.uhn.fhir.interceptor.model.RequestPartitionId;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.jpa.api.model.DaoMethodOutcome;
-import ca.uhn.fhir.jpa.dao.data.INpmPackageVersionDao;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
-import ca.uhn.fhir.jpa.model.entity.NpmPackageVersionEntity;
 import ca.uhn.fhir.jpa.packages.*;
 import ca.uhn.fhir.jpa.packages.loader.PackageResourceParsingSvc;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
-import ca.uhn.fhir.jpa.searchparam.registry.ISearchParamRegistryController;
 import ca.uhn.fhir.jpa.searchparam.util.SearchParameterHelper;
+import ca.uhn.fhir.model.primitive.IdDt;
 import ca.uhn.fhir.rest.api.server.IBundleProvider;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.param.StringParam;
@@ -44,25 +41,18 @@ import ca.uhn.fhir.util.FhirTerser;
 import ca.uhn.fhir.util.SearchParameterUtil;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Lists;
-import jakarta.annotation.PostConstruct;
-import org.apache.commons.lang3.Validate;
 import org.hl7.fhir.instance.model.api.IBase;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.instance.model.api.IPrimitiveType;
 import org.hl7.fhir.r4.model.Identifier;
-import org.hl7.fhir.utilities.json.model.JsonObject;
-import org.hl7.fhir.utilities.npm.IPackageCacheManager;
 import org.hl7.fhir.utilities.npm.NpmPackage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Nonnull;
-import java.io.IOException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -73,22 +63,12 @@ import static org.apache.commons.lang3.StringUtils.defaultString;
 import static org.apache.commons.lang3.StringUtils.isBlank;
 
 /**
- * <p>
- * <b>** WARNING: Exact copy of the {@link PackageInstallerSvcImpl}</b>
- * </p>
- * <br/>
- * Exact copy is required as the logic that needs to be overridden is inside private methods.
- * The following is customized:
- * <ol>
- *   <li>Certain resources in the package can be excluded</li>
- *   <li>Resources with draft status will be installed (overrides <a href="https://github.com/hapifhir/hapi-fhir/pull/2099" target="_blank">this</a> PR)</li>
- * </ol>
- * @since 5.1.0
+ * HAPI handles package resolution, dependency traversal and cache invalidation.
+ * Koppeltaal filters individual resources and accepts draft profiles at installation time.
  */
 @Component
-public class PackageInstallerWithExclusionSvcImpl implements IPackageInstallerSvc {
+public class PackageInstallerWithExclusionSvcImpl extends PackageInstallerSvcImpl {
 
-  /* CUSTOMIZATION START */
   private final static List<String> excludedResources = Lists.newArrayList(
     "StructureDefinition/zib-HearingFunction.HearingAid.Product",
     "StructureDefinition/zib-HearingFunction.HearingAid",
@@ -104,12 +84,10 @@ public class PackageInstallerWithExclusionSvcImpl implements IPackageInstallerSv
 	"StructureDefinition/nl-core-Wound.Drain",
 	"SearchParameter/workflow-researchStudy"
   );
-  /* CUSTOMIZATION END */
 
 	private static final Logger ourLog = LoggerFactory.getLogger(PackageInstallerWithExclusionSvcImpl.class);
 
 
-	boolean enabled = true;
 	@Autowired
 	private FhirContext myFhirContext;
 	@Autowired
@@ -117,116 +95,19 @@ public class PackageInstallerWithExclusionSvcImpl implements IPackageInstallerSv
 	@Autowired
 	private IValidationSupport validationSupport;
 	@Autowired
-	private IHapiPackageCacheManager myPackageCacheManager;
-	@Autowired
-	private PlatformTransactionManager myTxManager;
-	@Autowired
-	private INpmPackageVersionDao myPackageVersionDao;
-	@Autowired
-	private ISearchParamRegistryController mySearchParamRegistryController;
-	@Autowired
 	private PartitionSettings myPartitionSettings;
 	@Autowired
 	private SearchParameterHelper mySearchParameterHelper;
 	@Autowired
 	private PackageResourceParsingSvc myPackageResourceParsingSvc;
 
-	/**
-	 * Constructor
-	 */
-	public PackageInstallerWithExclusionSvcImpl() {
-		super();
-	}
-
-	@PostConstruct
-	public void initialize() {
-		switch (myFhirContext.getVersion().getVersion()) {
-			case R5:
-			case R4B:
-			case R4:
-			case DSTU3:
-				break;
-
-			case DSTU2:
-			case DSTU2_HL7ORG:
-			case DSTU2_1:
-			default: {
-				ourLog.info("IG installation not supported for version: {}", myFhirContext.getVersion().getVersion());
-				enabled = false;
-			}
-		}
-	}
-
-    public PackageDeleteOutcomeJson uninstall(PackageInstallationSpec theInstallationSpec) {
-        return myPackageCacheManager.uninstallPackage(theInstallationSpec.getName(), theInstallationSpec.getVersion());
-    }
-
-	/**
-	 * Loads and installs an IG from a file on disk or the Simplifier repo using
-	 * the {@link IPackageCacheManager}.
-	 * <p>
-	 * Installs the IG by persisting instances of the following types of resources:
-	 * <p>
-	 * - NamingSystem, CodeSystem, ValueSet, StructureDefinition (with snapshots),
-	 * ConceptMap, SearchParameter, Subscription
-	 * <p>
-	 * Creates the resources if non-existent, updates them otherwise.
-	 *
-	 * @param theInstallationSpec The details about what should be installed
-	 */
-	@SuppressWarnings("ConstantConditions")
 	@Override
-	public PackageInstallOutcomeJson install(PackageInstallationSpec theInstallationSpec) throws ImplementationGuideInstallationException {
-		PackageInstallOutcomeJson retVal = new PackageInstallOutcomeJson();
-		if (enabled) {
-			try {
-
-				boolean exists = new TransactionTemplate(myTxManager).execute(tx -> {
-					Optional<NpmPackageVersionEntity> existing = myPackageVersionDao.findByPackageIdAndVersion(theInstallationSpec.getName(), theInstallationSpec.getVersion());
-					return existing.isPresent();
-				});
-				if (exists) {
-					ourLog.info("Package {}#{} is already installed", theInstallationSpec.getName(), theInstallationSpec.getVersion());
-				}
-
-				NpmPackage npmPackage = myPackageCacheManager.installPackage(theInstallationSpec);
-				if (npmPackage == null) {
-					throw new IOException(Msg.code(1284) + "Package not found");
-				}
-
-				retVal.getMessage().addAll(JpaPackageCache.getProcessingMessages(npmPackage));
-
-				if (theInstallationSpec.isFetchDependencies()) {
-					/* Custom addition start, skip if installed */
-					if(!exists) {
-						fetchAndInstallDependencies(npmPackage, theInstallationSpec, retVal);
-					}
-					/* Custom addition end, skip if installed */
-				}
-
-				if (theInstallationSpec.getInstallMode() == PackageInstallationSpec.InstallModeEnum.STORE_AND_INSTALL) {
-					install(npmPackage, theInstallationSpec, retVal);
-
-					// If any SearchParameters were installed, let's load them right away
-					mySearchParamRegistryController.refreshCacheIfNecessary();
-				}
-
-			} catch (IOException e) {
-				throw new ImplementationGuideInstallationException(Msg.code(1285) + "Could not load NPM package " + theInstallationSpec.getName() + "#" + theInstallationSpec.getVersion(), e);
-			}
+	public void installPackage(NpmPackage npmPackage, PackageInstallationSpec theInstallationSpec,
+			PackageInstallOutcomeJson theOutcome) throws ImplementationGuideInstallationException {
+		if (theInstallationSpec.isDryRun()) {
+			super.installPackage(npmPackage, theInstallationSpec, theOutcome);
+			return;
 		}
-
-		return retVal;
-	}
-
-	/**
-	 * Installs a package and its dependencies.
-	 * <p>
-	 * Fails fast if one of its dependencies could not be installed.
-	 *
-	 * @throws ImplementationGuideInstallationException if installation fails
-	 */
-	private void install(NpmPackage npmPackage, PackageInstallationSpec theInstallationSpec, PackageInstallOutcomeJson theOutcome) throws ImplementationGuideInstallationException {
 		String name = npmPackage.getNpm().get("name").asJsonString().getValue();
 		String version = npmPackage.getNpm().get("version").asJsonString().getValue();
 
@@ -291,110 +172,58 @@ public class PackageInstallerWithExclusionSvcImpl implements IPackageInstallerSv
 		}
 	}
 
-	private void fetchAndInstallDependencies(NpmPackage npmPackage, PackageInstallationSpec theInstallationSpec, PackageInstallOutcomeJson theOutcome) throws ImplementationGuideInstallationException {
-		if (npmPackage.getNpm().has("dependencies")) {
-			JsonObject dependenciesElement = npmPackage.getNpm().get("dependencies").asJsonObject();
-			for (String id : dependenciesElement.getNames()) {
-				String ver = dependenciesElement.getJsonString(id).asString();
-				try {
-					theOutcome.getMessage().add("Package " + npmPackage.id() + "#" + npmPackage.version() + " depends on package " + id + "#" + ver);
-
-					boolean skip = false;
-					for (String next : theInstallationSpec.getDependencyExcludes()) {
-						if (id.matches(next)) {
-							theOutcome.getMessage().add("Not installing dependency " + id + " because it matches exclude criteria: " + next);
-							skip = true;
-							break;
-						}
-					}
-					if (skip) {
-						continue;
-					}
-
-					// resolve in local cache or on packages.fhir.org
-					NpmPackage dependency = myPackageCacheManager.loadPackage(id, ver);
-					// recursive call to install dependencies of a package before
-					// installing the package
-					fetchAndInstallDependencies(dependency, theInstallationSpec, theOutcome);
-
-					if (theInstallationSpec.getInstallMode() == PackageInstallationSpec.InstallModeEnum.STORE_AND_INSTALL) {
-						install(dependency, theInstallationSpec, theOutcome);
-					}
-
-				} catch (IOException e) {
-					throw new ImplementationGuideInstallationException(Msg.code(1287) + String.format(
-						"Cannot resolve dependency %s#%s", id, ver), e);
-				}
-			}
-		}
-	}
-
-	/**
-	 * Asserts if package FHIR version is compatible with current FHIR version
-	 * by using semantic versioning rules.
-	 */
-	protected void assertFhirVersionsAreCompatible(String fhirVersion, String currentFhirVersion)
-		throws ImplementationGuideInstallationException {
-
-		FhirVersionEnum fhirVersionEnum = FhirVersionEnum.forVersionString(fhirVersion);
-		FhirVersionEnum currentFhirVersionEnum = FhirVersionEnum.forVersionString(currentFhirVersion);
-		Validate.notNull(fhirVersionEnum, "Invalid FHIR version string: %s", fhirVersion);
-		Validate.notNull(currentFhirVersionEnum, "Invalid FHIR version string: %s", currentFhirVersion);
-		boolean compatible = fhirVersionEnum.equals(currentFhirVersionEnum);
-		if (!compatible && fhirVersion.startsWith("R4") && currentFhirVersion.startsWith("R4")) {
-			compatible = true;
-		}
-		if (!compatible) {
-			throw new ImplementationGuideInstallationException(Msg.code(1288) + String.format(
-				"Cannot install implementation guide: FHIR versions mismatch (expected <=%s, package uses %s)",
-				currentFhirVersion, fhirVersion));
-		}
-	}
-
-	/**
-	 * ============================= Utility methods ===============================
-	 */
-
-
-	private void create(IBaseResource theResource, PackageInstallationSpec theInstallationSpec, PackageInstallOutcomeJson theOutcome) {
+	@VisibleForTesting
+	void create(IBaseResource theResource, PackageInstallationSpec theInstallationSpec, PackageInstallOutcomeJson theOutcome) {
 		IFhirResourceDao dao = myDaoRegistry.getResourceDao(theResource.getClass());
 		SearchParameterMap map = createSearchParameterMapFor(theResource);
 		IBundleProvider searchResult = searchResource(dao, map);
 		if (validForUpload(theResource)) {
 			if (searchResult.isEmpty()) {
 
-				ourLog.info("Creating new resource matching {}", map.toNormalizedQueryString(myFhirContext));
+				ourLog.info("Creating new resource matching {}", map.toNormalizedQueryString());
 				theOutcome.incrementResourcesInstalled(myFhirContext.getResourceType(theResource));
 
 				IIdType id = theResource.getIdElement();
 
-				if (id.isEmpty()) {
+				if (id.isIdPartValidLong()) {
+					id.setParts(id.getBaseUrl(), id.getResourceType(), "npm-" + id.getIdPart(), id.getVersionIdPart());
+				}
+				// Different packages can use the same logical ID for distinct terminology URLs.
+				if (isTerminologyIdInUse(dao, theResource)) {
+					theResource.setId(new IdDt());
+				}
+				if (theResource.getIdElement().isEmpty()) {
 					createResource(dao, theResource);
 					ourLog.info("Created resource with new id");
 				} else {
-					if (id.isIdPartValidLong()) {
-						String newIdPart = "npm-" + id.getIdPart();
-						id.setParts(id.getBaseUrl(), id.getResourceType(), newIdPart, id.getVersionIdPart());
-					}
 					updateResource(dao, theResource);
 					ourLog.info("Created resource with existing id");
 				}
 			} else {
 				if (theInstallationSpec.isReloadExisting()) {
-					ourLog.info("Updating existing resource matching {}", map.toNormalizedQueryString(myFhirContext));
+					ourLog.info("Updating existing resource matching {}", map.toNormalizedQueryString());
 					theResource.setId(searchResult.getResources(0, 1).get(0).getIdElement().toUnqualifiedVersionless());
 					DaoMethodOutcome outcome = updateResource(dao, theResource);
 					if (!outcome.isNop()) {
 						theOutcome.incrementResourcesInstalled(myFhirContext.getResourceType(theResource));
 					}
 				} else {
-					ourLog.info("Skipping update of existing resource matching {}", map.toNormalizedQueryString(myFhirContext));
+					ourLog.info("Skipping update of existing resource matching {}", map.toNormalizedQueryString());
 				}
 			}
 		}
 		else{
 			ourLog.warn("Failed to upload resource of type {} with ID {} - Error: Resource failed validation", theResource.fhirType(), theResource.getIdElement().getValue());
 		}
+	}
+
+	private boolean isTerminologyIdInUse(IFhirResourceDao<?> dao, IBaseResource resource) {
+		IIdType id = resource.getIdElement();
+		if (!id.hasIdPart() || !("ValueSet".equals(resource.fhirType()) || "CodeSystem".equals(resource.fhirType()))) {
+			return false;
+		}
+		var byId = SearchParameterMap.newSynchronous().add("_id", new TokenParam(id.getIdPart()));
+		return !searchResource(dao, byId).isEmpty();
 	}
 
 	private IBundleProvider searchResource(IFhirResourceDao theDao, SearchParameterMap theMap) {
@@ -410,7 +239,7 @@ public class PackageInstallerWithExclusionSvcImpl implements IPackageInstallerSv
 	private SystemRequestDetails newSystemRequestDetails() {
 		return
 			new SystemRequestDetails()
-				.setRequestPartitionId(RequestPartitionId.defaultPartition());
+				.setRequestPartitionId(myPartitionSettings.getDefaultRequestPartitionId());
 	}
 
 	private void createResource(IFhirResourceDao theDao, IBaseResource theResource) {

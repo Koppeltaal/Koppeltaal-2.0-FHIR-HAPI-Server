@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.svc.IIdHelperService;
 import ca.uhn.fhir.jpa.dao.data.IResourceLinkDao;
@@ -35,7 +36,7 @@ class DeleteExpungeSqlBuilderOverrideTest {
 
 	private final DeleteExpungeSqlBuilderOverride builder = new DeleteExpungeSqlBuilderOverride(
 			new ResourceTableFKProvider(), new JpaStorageSettings(), idHelper, resourceLinkDao,
-			new PartitionSettings());
+			new PartitionSettings(), mock(DialectSvc.class));
 
 	@Test
 	void retainedAuditEventsDoNotStopTheErase() {

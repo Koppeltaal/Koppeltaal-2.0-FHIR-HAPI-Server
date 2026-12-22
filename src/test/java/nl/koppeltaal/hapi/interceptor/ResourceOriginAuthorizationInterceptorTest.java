@@ -22,13 +22,10 @@ import org.hl7.fhir.r4.model.ActivityDefinition;
 import org.hl7.fhir.r4.model.Device;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.ResourceType;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -50,23 +47,11 @@ import static org.mockito.Mockito.*;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class ResourceOriginAuthorizationInterceptorTest extends BaseResourceOriginTest {
 
-  private static MockedStatic<ResourceOriginUtil> resourceOriginUtil;
-
   private ResourceOriginAuthorizationInterceptor interceptor;
 
   private final IdType defaultDeviceRef = new IdType("Device", 123L);
 
   private static final String DOMAIN_ADMIN_CLIENT_ID = "domain-admin";
-
-  @BeforeAll
-  public static void initAll() {
-    resourceOriginUtil = mockStatic(ResourceOriginUtil.class);
-  }
-
-  @AfterAll
-  public static void afterAll() {
-    resourceOriginUtil.close();
-  }
 
   @BeforeEach
   void init(@Mock DaoRegistry daoRegistry,

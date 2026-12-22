@@ -8,31 +8,40 @@ server:
 management:
   #The following configuration will enable the actuator endpoints at /actuator/health, /actuator/info, /actuator/prometheus, /actuator/metrics. For security purposes, only /actuator/health is enabled by default.
   endpoints:
-    enabled-by-default: false
+    access:
+      default: none
     web:
       exposure:
         include: 'health' # or e.g. 'info,health,prometheus,metrics' or '*' for all'
   endpoint:
     info:
-      enabled: true
+      access: read_only
     metrics:
-      enabled: true
+      access: read_only
     health:
-      enabled: true
+      access: read_only
       probes:
         enabled: true
       group:
         liveness:
           include:
             - livenessState
+        readiness:
+          include:
             - readinessState
     prometheus:
-      enabled: true
+      access: read_only
   prometheus:
     metrics:
       export:
         enabled: true
 spring:
+  ai:
+    mcp:
+      server:
+        enabled: false
+  autoconfigure:
+    exclude: org.springframework.boot.elasticsearch.autoconfigure.ElasticsearchRestClientAutoConfiguration
   config:
     # only the Koppeltaal extension jar holds this file: without the jar the server does not start
     import: classpath:nl/koppeltaal/hapi/extension.yaml
@@ -345,7 +354,7 @@ hapi:
       requests_enabled: true
       responses_enabled: false
 #    binary_storage_enabled: true
-    inline_resource_storage_below_size: 4000
+    binary_storage_minimum_binary_size: 4000
     subscription:
       resthook_enabled: true
 #      websocket_enabled: false

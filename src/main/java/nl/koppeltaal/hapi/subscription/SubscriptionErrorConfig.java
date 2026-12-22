@@ -2,7 +2,7 @@ package nl.koppeltaal.hapi.subscription;
 
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import nl.koppeltaal.hapi.config.SubscriptionErrorProperties;
-import ca.uhn.fhir.jpa.subscription.match.deliver.resthook.SubscriptionDeliveringRestHookSubscriber;
+import ca.uhn.fhir.jpa.subscription.match.deliver.resthook.SubscriptionDeliveringRestHookListener;
 import java.time.Clock;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
@@ -36,13 +36,13 @@ public class SubscriptionErrorConfig {
 	}
 
 	/**
-	 * HAPI takes the rest-hook subscriber from the context by type ({@code SubscriptionDeliveryHandlerFactory}), so a
+	 * HAPI takes the rest-hook subscriber from the context by type ({@code SubscriptionDeliveryListenerFactory}), so a
 	 * primary prototype replaces its own.
 	 */
 	@Bean
 	@Primary
 	@Scope("prototype")
-	public SubscriptionDeliveringRestHookSubscriber koppeltaalRestHookSubscriber(SubscriptionFailureTracker failureTracker) {
+	public SubscriptionDeliveringRestHookListener koppeltaalRestHookSubscriber(SubscriptionFailureTracker failureTracker) {
 		return new KoppeltaalRestHookSubscriber(failureTracker);
 	}
 }

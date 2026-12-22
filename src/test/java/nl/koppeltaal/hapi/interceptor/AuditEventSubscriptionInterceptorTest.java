@@ -1,5 +1,6 @@
 package nl.koppeltaal.hapi.interceptor;
 
+import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.context.FhirContext;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
@@ -83,7 +84,7 @@ public class AuditEventSubscriptionInterceptorTest {
     }
 
     FhirServerAuditLogConfiguration fhirServerAuditLogConfiguration = new FhirServerAuditLogConfiguration();
-    AuditEventBuilder auditEventBuilder = new AuditEventBuilder(daoRegistry, fhirServerAuditLogConfiguration);
+    AuditEventBuilder auditEventBuilder = new AuditEventBuilder(daoRegistry, fhirServerAuditLogConfiguration, new PartitionSettings());
     auditEventBuilder.init();
 
     AuditEventService auditEventService = new AuditEventService(daoRegistry, auditEventBuilder) {
@@ -102,7 +103,7 @@ public class AuditEventSubscriptionInterceptorTest {
     requestIdHolder.addMapping(currentTraceId, currentRequestId, Optional.of(requestingDevice));
     fhirContext = FhirContext.forR4();
 
-    interceptor = new AuditEventSubscriptionInterceptor(daoRegistry, auditEventService, fhirContext, requestIdHolder);
+    interceptor = new AuditEventSubscriptionInterceptor(daoRegistry, auditEventService, fhirContext, requestIdHolder, new PartitionSettings());
   }
 
   private <T extends Resource> T setBaseValues(T resource) {

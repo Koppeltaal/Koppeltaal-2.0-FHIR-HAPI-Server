@@ -13,6 +13,7 @@ import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.server.exceptions.InvalidRequestException;
 
+import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.Reference;
 import org.junit.jupiter.api.Test;
 
@@ -30,7 +31,7 @@ class DaoResourceLinkResolverOverrideTest {
 
 	private final DaoResourceLinkResolverOverride<?> resolver = new DaoResourceLinkResolverOverride<>() {
 		@Override
-		IResourceLookup findTargetResourceInHapi(RequestPartitionId partitionId, String sourceResourceName,
+		IResourceLookup findTargetResourceInHapi(IBaseResource source, RequestPartitionId partitionId, String sourceResourceName,
 				PathAndRef pathAndRef, RequestDetails request, TransactionDetails transactionDetails) {
 
 			throw thrownByHapi;
@@ -123,6 +124,6 @@ class DaoResourceLinkResolverOverrideTest {
 
 	private IResourceLookup resolve(String source, String path, RequestDetails request) {
 		final PathAndRef pathAndRef = new PathAndRef("entity", path, new Reference("Patient/gone"), false);
-		return resolver.findTargetResource(RequestPartitionId.allPartitions(), source, pathAndRef, request, null);
+		return resolver.findTargetResource(null, RequestPartitionId.allPartitions(), source, pathAndRef, request, null);
 	}
 }

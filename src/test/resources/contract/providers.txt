@@ -1,4 +1,4 @@
-plain ca.uhn.fhir.batch2.jobs.reindex.ReindexProvider
+plain ca.uhn.fhir.batch2.jobs.bulkmodify.reindex.ReindexProvider
 plain ca.uhn.fhir.jpa.provider.DiffProvider
 plain ca.uhn.fhir.jpa.provider.JpaSystemProvider
 plain ca.uhn.fhir.jpa.provider.TerminologyUploaderProvider
