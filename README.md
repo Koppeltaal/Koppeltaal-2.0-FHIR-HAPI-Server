@@ -40,76 +40,34 @@ dependencies. On restart the same version replays only the primary guide (KOP-77
 cache a package before installation finishes. If initial installation fails, check dependency
 installation before reopening traffic. For a failed bootstrap, start again on an empty database.
 
-## Migrate an existing PostgreSQL database from HAPI 8.2 to 9.0
+## Deployment and schema upgrades
 
-Use the [HAPI upgrade guide](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html)
-and its `migrate-database` command. The [migration image](docker/migration/Dockerfile)
-contains the official [HAPI 9.0.0 CLI](https://github.com/hapifhir/hapi-fhir/releases/tag/v9.0.0).
-It runs separately from the server, once per database upgrade. The command uses
-`-d POSTGRES_9_4` (HAPI's driver name for PostgreSQL), `--no-column-shrink` and the default
-selection of tasks. It does not skip version IDs or opt into heavyweight migrations.
+The [GitHub mirror](.github/workflows/gitlab-mirror.yaml) pushes branches to GitLab. The temporary HAPI 9 migration jobs and manual gates have been retired.
 
-The [9.0.0-1 starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter/blob/f92bae7270959181d4a9cb04b997a9bf7d7d02fc/src/main/resources/application.yaml#L136-L138)
-defaults to Hibernate schema updates. We set `hibernate.hbm2ddl.auto=none` for staging and
-production because Hibernate attempted a `text` to `oid` conversion of legacy payloads and
-large index builds. Both profiles check required columns before JPA starts.
+- **Before pushing a branch**, check whether [review apps](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/ci/templates/Jobs/Deploy.gitlab-ci.yml#L25-32) are enabled. [Scope the database secrets](https://docs.gitlab.com/ci/environments/#limit-the-environment-scope-of-a-cicd-variable) to their respective environments. Give review apps a disposable database or set `REVIEW_DISABLED`.
+- **Before merging to `master`**, confirm [Auto DevOps](https://docs.gitlab.com/topics/autodevops/#enable-or-disable-auto-devops) is enabled. Check the [deployment strategy](https://docs.gitlab.com/topics/autodevops/requirements/#auto-devops-deployment-strategy) and the effective values of `STAGING_ENABLED`, `CANARY_ENABLED`, `INCREMENTAL_ROLLOUT_MODE` and `INCREMENTAL_ROLLOUT_ENABLED`. A merge can deploy directly to production. Allow for downtime with the [`Recreate` strategy](.gitlab/auto-deploy-values.yaml).
+- **For each environment**, leave `DB_MIGRATE` unset and verify `K8S_SECRET_SPRING_PROFILES_ACTIVE` is `staging` for staging and `prd` for production. Without these profiles the [base configuration](docker/config/application.yaml) enables Hibernate schema updates and skips the [startup checks](src/main/resources/nl/koppeltaal/hapi/require-hapi-9.sql). Both profiles set `hibernate.hbm2ddl.auto=none` because Hibernate attempted to convert legacy payloads from `text` to `oid` and build large indexes.
 
-### Release steps
+### Releases that change the schema
 
-1. **Merge and build.** The GitHub mirror sends `master` to GitLab. [Auto DevOps](.gitlab-ci.yml)
-   builds the server and CLI images for that commit. Staging and production each require a
-   manual start. Confirm the pipeline shows a blocking `staging` job and `production_manual`.
-   Cancel any older pending releases. Do not deploy an older pipeline over the new schema.
-2. **Prepare staging.** Rehearse on a restricted restore. Record the deployed image and verify
-   a fresh, restorable backup or recovery point for this environment. Arrange a maintenance
-   window, drain traffic and pause external writers. Check queued subscriptions and Batch2 work.
-   The manual confirmation records the operator's decision. The pipeline does not create a backup.
-3. **Start `staging`.** The [deployment script](.gitlab/migrate.sh) runs a read-only Kubernetes
-   Job against the existing application's secret. It checks the environment, database name, JDBC
-   URL against the incoming release, and the exact set of successful HAPI migration versions.
-   Missing, failed or unexpected history stops the release before scaling down.
-4. **Migrate offline.** For the known 8.2 baseline the script scales HAPI to zero and waits for
-   the pods to exit. A separate Job refuses other connected clients, runs the CLI and verifies the
-   resulting history, required columns, primary key, search UUID width, indexes and constraints.
-   Expect 37 successful tasks and 32 SQL statements on the rehearsed baseline. A second CLI pass
-   must execute zero tasks and zero SQL statements. An already verified 9.0 database skips the
-   scale-down and migration. Ordinary pod restarts never run a database upgrade.
-5. **Validate staging.** On success the normal GitLab Auto Deploy script rolls out HAPI with
-   `Recreate`. Check health, warm up metadata, compare resource, version and large-object counts,
-   and check legacy payload references. Exercise authenticated traffic, guide installation,
-   audit, cleanup on synthetic records, isolated notifications, Batch2 and the ValueSets clients
-   use. Restart once to confirm that only the primary guide is reinstalled. Readiness alone
-   does not cover these checks.
-6. **Promote the same commit.** After staging passes, repeat the backup, traffic and writer
-   checks for production. Start `production_manual` and verify production before reopening traffic.
+1. **Hold both deployments before merging.** In a temporary `.gitlab-ci.yml`, include the Auto DevOps template and make staging and production blocking manual jobs. Disable automatic, canary and incremental deployments. [Simulate the default branch pipeline](https://docs.gitlab.com/ci/yaml/lint/#simulate-a-pipeline) and check for older pending deployments. A deploy freeze alone leaves [staging](https://gitlab.com/gitlab-org/gitlab/-/blob/master/lib/gitlab/ci/templates/Jobs/Deploy.gitlab-ci.yml#L60-79) eligible to run.
+2. Follow the [HAPI upgrade guide](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html) and rehearse on a restricted restore. Record the deployed image and verify a fresh recovery point. Check migration history against the physical schema before proceeding ([HAPI #8027](https://github.com/hapifhir/hapi-fhir/issues/8027)).
+3. Drain traffic, stop writers and wait for old pods to exit. Check `pg_stat_activity` for remaining clients on the target database. Long-running reads can outlive their pods.
+4. Run the target release's official `migrate-database` CLI offline. Verify the migration history, columns, constraints and indexes. Require a second pass with zero tasks and zero SQL statements. Investigate any partial migration before retrying.
+5. For the schema rollout, set [`AUTO_DEVOPS_ATOMIC_RELEASE=false`](https://docs.gitlab.com/topics/autodevops/cicd_variables/) in the deploy jobs to prevent Helm from rolling back to the previous image against the migrated database. Deploy the matching image. Verify metadata, authenticated requests, legacy payloads, audit, subscriptions, cleanup and Batch2 jobs.
 
-The upgrade jobs target the existing GitLab environments with one HAPI Deployment per namespace.
-They require access to Jobs, pods, logs and Deployment scaling. The deployed and incoming
-`SPRING_DATASOURCE_URL` must match and use `jdbc:postgresql://host:port/database`. Keep
-`K8S_SECRET_SPRING_PROFILES_ACTIVE` set to `staging` or `prd` as appropriate.
-The [built-in DB_MIGRATE hook](https://gitlab.com/gitlab-org/cluster-integration/auto-deploy-image/-/blob/v2.143.0/assets/auto-deploy-app/templates/db-migrate-hook.yaml#L1-27)
-uses a shell in the application image and runs before the old pods stop. Leave it unset.
+After staging passes, repeat steps 2–5 for production with the same image. Restore normal deployment settings once both environments pass.
 
-### Failure and recovery
+For rollback after a schema change, stop writes and restore the affected database to the recorded recovery point. Deploy the matching previous image and reconcile later writes before reopening traffic. A Helm rollback alone cannot reverse database changes.
 
-The CLI can record successful migrations on an existing schema without running the required
-DDL ([HAPI #8027](https://github.com/hapifhir/hapi-fhir/issues/8027)). Never populate missing
-history by hand. Compare a restricted copy against the expected baseline and investigate any
-partial migration. The [CLI job](docker/migration/migrate.sh) checks both history and physical schema.
-
-After scale-down, a failed migration leaves HAPI stopped. Keep traffic paused. Inspect the Job
-and database before retrying. Individual tasks can commit before a later failure. Automatic Helm
-rollback is disabled for these deployments because it cannot reverse the schema. If rollback
-is required, stop the new service, restore the affected database to the recorded recovery point
-and deploy the matching previous image. Reconcile any later writes before reopening traffic.
-Avoid restoring unrelated databases in a shared instance.
+For an 8.2 restore, use the [archived procedure](https://github.com/Koppeltaal/Koppeltaal-2.0-FHIR-HAPI-Server/blob/4a539fb47f46a22f995e4424ef91f04fbfd7934a/README.md#migrate-an-existing-postgresql-database-from-hapi-82-to-90) for the expected baseline and CLI options. Follow the offline steps above with the official 9.0.0 CLI. Do not replay old pipelines. The [migration test](e2e/migration.sh) runs the pinned [CLIs](e2e/migration.Dockerfile) against disposable PostgreSQL databases only.
 
 ## Initialize a new, empty PostgreSQL database
 
-The upgrade jobs require an existing release and migration history. Provision a new environment
-separately. On a private network verify that the intended database has an empty public schema,
-then use the official 9.0.0 CLI once with the database owner's credentials. The following command
-shows the arguments with placeholders. Supply credentials through the deployment secret mechanism.
+On a private network, verify that the intended database has an empty public schema.
+Run the official [HAPI 9.0.0 CLI](https://github.com/hapifhir/hapi-fhir/releases/tag/v9.0.0)
+once with the database owner's credentials. Supply the placeholders below through the
+deployment secret mechanism.
 
 ```bash
 java -jar hapi-fhir-cli.jar migrate-database -d POSTGRES_9_4 --no-column-shrink \
@@ -121,9 +79,11 @@ existing installation or a restore. Local development and the smoke test use a d
 
 ## Upgrade HAPI
 
+Check the [deployment procedure](#releases-that-change-the-schema) before merging a schema change. Update the startup checks to require the new schema and verify that they reject the previous one.
+
 1. Bump the `hapiproject/hapi` tag and digest in the `Dockerfile`, and `hapi.starter.image.version` and the parent in `pom.xml`.
-   Update the CLI release and its checksum in `docker/migration/Dockerfile`. Rehearse the new
-   version on a restricted restore before updating the history and schema checks.
+   Update the baseline and target CLIs and their checksums in `e2e/migration.Dockerfile`.
+   Rehearse on a restricted restore before updating the migration test and startup checks.
 2. Run `scripts/install-starter.sh`, then align `pom.xml` with the starter's embedded pom until `scripts/check-dependencies.sh` passes. Update `scripts/dependency-exceptions.txt` only for reviewed differences. The versions of the two extra jars also appear in the `Dockerfile` and in `scripts/check-dependencies.sh`.
 3. Diff the starter's `application.yaml` with the previous version, and carry over or switch off new settings in `docker/config/`.
 4. Fix the Koppeltaal code where HAPI internals changed, then run `mvn verify`, `e2e/migration.sh` and `e2e/smoke.sh`. Where the upgrade changes the wiring on purpose, regenerate the contract snapshots and review their diff.

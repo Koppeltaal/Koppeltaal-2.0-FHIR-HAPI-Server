@@ -17,11 +17,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo 'Build the official CLI images for the test baseline and the deployment job'
-baseline_cli=$(docker build -f docker/migration/Dockerfile --target baseline -q .)
-migration_image=$(docker build -f docker/migration/Dockerfile -q .)
+echo 'Build the pinned HAPI CLIs for the disposable database'
+baseline_cli=$(docker build -q --target baseline - < e2e/migration.Dockerfile)
+target_cli=$(docker build -q --target target - < e2e/migration.Dockerfile)
 
-# Share a loopback interface between the app, the migration job and PostgreSQL.
+# The app and both CLIs use the PostgreSQL container's loopback interface.
 export SPRING_DATASOURCE_USERNAME=integration
 export SPRING_DATASOURCE_PASSWORD SPRING_DATASOURCE_URL
 SPRING_DATASOURCE_PASSWORD="$(openssl rand -hex 16)"' #@"\$'
@@ -29,8 +29,7 @@ db=$(docker run -d -p 127.0.0.1::8080 -e POSTGRES_USER=integration \
   -e POSTGRES_PASSWORD="$SPRING_DATASOURCE_PASSWORD" postgres:18-alpine)
 SPRING_DATASOURCE_URL=jdbc:postgresql://127.0.0.1:5432/integration
 base="http://$(docker port "$db" 8080/tcp)"
-datasource=(--network "container:$db" -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD -e SPRING_DATASOURCE_URL)
-options=("${datasource[@]}"
+options=(--network "container:$db" -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD -e SPRING_DATASOURCE_URL
   -e SPRING_DATASOURCE_DRIVERCLASSNAME=org.postgresql.Driver -e JDK_JAVA_OPTIONS=-Xmx2g)
 
 sql() {
@@ -53,10 +52,42 @@ start_extension() {
     -e FHIR_SERVER_SECURITY_ISSUER=https://issuer.invalid -e CLEANUP_ENABLED=false "$starter")
 }
 
-initialize() {
-  docker run --rm --network "container:$db" --entrypoint java "$1" -jar /hapi-fhir-cli.jar migrate-database \
-    -d POSTGRES_9_4 -u "$2" -n integration -p "$SPRING_DATASOURCE_PASSWORD" --no-column-shrink \
-    > "$work/init.log" 2>&1 || { tail -30 "$work/init.log"; exit 1; }
+migrate() {
+  docker run --rm --network "container:$db" "$1" -u "$2" -n integration -p "$SPRING_DATASOURCE_PASSWORD" \
+    > "$work/cli.log" 2>&1 || { tail -30 "$work/cli.log"; exit 1; }
+}
+
+check_schema() {
+  local psql=(docker exec -i "$db" psql -XAtq -v ON_ERROR_STOP=1 -U integration -d "$1")
+  "${psql[@]}" < src/main/resources/nl/koppeltaal/hapi/require-hapi-9.sql
+  local valid
+  valid=$("${psql[@]}" <<'SQL'
+-- A fresh database also has a history row without a version.
+SELECT (SELECT count(version) = 765 AND bool_and(success) FROM "FLY_HFJ_MIGRATION")
+   -- Fresh and upgraded databases differ in primary key column order.
+   AND EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'public.hfj_resource_modified'::regclass
+               AND contype = 'p' AND pg_get_constraintdef(oid) IN (
+                 'PRIMARY KEY (res_id, res_ver, resource_type)', 'PRIMARY KEY (res_id, resource_type, res_ver)'))
+   AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'public'
+               AND table_name = 'hfj_search' AND column_name = 'search_uuid' AND character_maximum_length = 136)
+   AND NOT EXISTS (SELECT FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                   WHERE c.relnamespace = 'public'::regnamespace AND NOT (i.indisvalid AND i.indisready))
+   AND NOT EXISTS (SELECT FROM pg_constraint WHERE connamespace = 'public'::regnamespace AND NOT convalidated);
+SQL
+)
+  [[ "$valid" == t ]] || { echo "Incomplete HAPI 9 schema in $1" >&2; exit 1; }
+}
+
+expect_startup_refusal() {
+  start_extension prd
+  for _ in {1..60}; do
+    [[ "$(docker inspect -f '{{.State.Running}}' "$app")" == true ]] || break
+    sleep 2
+  done
+  [[ "$(docker inspect -f '{{.State.ExitCode}}' "$app")" != 0 ]]
+  docker logs "$app" 2>&1 | awk '/require-hapi-9.sql/ {found=1} END {exit !found}'
+  docker rm -fv "$app" >/dev/null
+  app=""
 }
 
 for _ in {1..60}; do
@@ -65,14 +96,11 @@ for _ in {1..60}; do
 done
 echo 'Accept the schema initialized by the official 9.0 CLI'
 sql 'CREATE DATABASE fresh'
-fresh_url=jdbc:postgresql://127.0.0.1:5432/fresh
-initialize "$migration_image" "$fresh_url"
-docker run --rm "${datasource[@]}" -e SPRING_DATASOURCE_URL="$fresh_url" \
-  -e EXPECTED_URL_SHA256="$(printf %s "$fresh_url" | shasum -a 256 | cut -d' ' -f1)" \
-  "$migration_image" --check fresh
+migrate "$target_cli" jdbc:postgresql://127.0.0.1:5432/fresh
+check_schema fresh
 
 echo 'Initialize a HAPI 8.2 database with real CLI history'
-initialize "$baseline_cli" "$SPRING_DATASOURCE_URL"
+migrate "$baseline_cli" "$SPRING_DATASOURCE_URL"
 [[ "$(sql 'SELECT count(version) FROM "FLY_HFJ_MIGRATION" WHERE success')" == 728 ]]
 app=$(docker run -d "${options[@]}" \
   -e SPRING_APPLICATION_JSON='{"spring":{"jpa":{"properties":{"hibernate.hbm2ddl.auto":"none"}}}}' \
@@ -93,63 +121,22 @@ sed '/^  implementationguides:/,/^$/d' docker/config/application.yaml > "$work/c
 chmod -R a+rX "$work/jars" "$work/config"
 
 echo 'Check that the production profile refuses the old schema'
-start_extension prd
-for _ in {1..60}; do
-  [[ "$(docker inspect -f '{{.State.Running}}' "$app")" == true ]] || break
-  sleep 2
-done
-[[ "$(docker inspect -f '{{.State.ExitCode}}' "$app")" != 0 ]]
-docker logs "$app" 2>&1 | awk '/require-hapi-9.sql/ {found=1} END {exit !found}'
-docker rm -fv "$app" >/dev/null
-app=""
+expect_startup_refusal
 
-echo 'Reject incorrect targets and missing or incomplete history before running the CLI'
-url_hash=$(printf %s "$SPRING_DATASOURCE_URL" | shasum -a 256 | cut -d' ' -f1)
-migrate=(docker run --rm "${datasource[@]}" -e EXPECTED_URL_SHA256="$url_hash" "$migration_image")
-reject() {
-  if "${migrate[@]}" --apply "$@" > "$work/refusal.log" 2>&1; then
-    echo "Migration unexpectedly accepted $*" >&2
-    exit 1
-  fi
-  [[ "$(sql "SELECT to_regclass('public.hfj_resource_type') IS NULL")" == t ]]
-}
-reject other
-if docker run --rm "${datasource[@]}" -e EXPECTED_URL_SHA256=wrong "$migration_image" --check integration \
-    > "$work/wrong-url.log" 2>&1; then
-  echo 'Preflight accepted different deployed and incoming JDBC URLs' >&2
+echo 'Migrate the existing database with the official 9.0 CLI'
+migrate "$target_cli" "$SPRING_DATASOURCE_URL"
+check_schema integration
+
+echo 'Require a second pass with no migration tasks or SQL statements'
+migrate "$target_cli" "$SPRING_DATASOURCE_URL"
+if [[ "$(<"$work/cli.log")" != *'Completed executing 0 migration tasks: 0 succeeded, 0 failed.'*' 0 SQL statements were executed.'* ]]; then
+  tail -30 "$work/cli.log"
   exit 1
 fi
-sql 'ALTER TABLE "FLY_HFJ_MIGRATION" RENAME TO saved_history'
-reject integration
-[[ "$(sql "SELECT to_regclass('public.\"FLY_HFJ_MIGRATION\"') IS NULL")" == t ]]
-sql 'ALTER TABLE saved_history RENAME TO "FLY_HFJ_MIGRATION"'
-sql "UPDATE \"FLY_HFJ_MIGRATION\" SET version='8.2.0.19990101.1' WHERE version='8.2.0.20250408.1'"
-reject integration
-sql "UPDATE \"FLY_HFJ_MIGRATION\" SET version='8.2.0.20250408.1' WHERE version='8.2.0.19990101.1'"
 
-echo 'Allow read-only checks with an active client but refuse an offline migration'
-docker exec -d -e PGAPPNAME=old-server "$db" psql -U integration -c 'SELECT pg_sleep(60)'
-for _ in {1..30}; do
-  [[ "$(sql "SELECT count(*) FROM pg_stat_activity WHERE application_name='old-server'")" == 1 ]] && break
-  sleep 1
-done
-[[ "$("${migrate[@]}" --check integration)" == 8.2 ]]
-reject integration
-[[ "$(sql "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE application_name='old-server'")" == t ]]
-
-echo 'Run the deployment job, including its second CLI pass'
-"${migrate[@]}" --apply integration
-[[ "$(sql 'SELECT count(version) FROM "FLY_HFJ_MIGRATION" WHERE success')" == 765 ]]
-[[ "$(sql "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid='hfj_resource_modified'::regclass AND contype='p'")" == *resource_type* ]]
-[[ "$(sql "SELECT character_maximum_length FROM information_schema.columns WHERE table_name='hfj_search' AND column_name='search_uuid'")" == 136 ]]
-echo 'Accept a completed upgrade and refuse a damaged schema even with complete history'
-[[ "$("${migrate[@]}" --check integration)" == 9.0 ]]
-"${migrate[@]}" --apply integration
+echo 'Reject an incomplete schema even when the migration history is complete'
 sql 'ALTER TABLE bt2_work_chunk RENAME COLUMN last_heartbeat TO saved_heartbeat'
-if "${migrate[@]}" --check integration > "$work/damaged.log" 2>&1; then
-  echo 'Migration accepted an incomplete schema' >&2
-  exit 1
-fi
+expect_startup_refusal
 sql 'ALTER TABLE bt2_work_chunk RENAME COLUMN saved_heartbeat TO last_heartbeat'
 
 echo 'Run the extension on the migrated database with schema updates disabled'
