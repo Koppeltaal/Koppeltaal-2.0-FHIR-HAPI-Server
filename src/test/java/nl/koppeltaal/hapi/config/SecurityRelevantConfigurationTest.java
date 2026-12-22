@@ -57,6 +57,9 @@ class SecurityRelevantConfigurationTest {
       Properties configuration = loadAll("docker/config/application.yaml",
         "docker/config/application-" + profile + ".yaml");
       assertEquals("none", configuration.getProperty("spring.jpa.properties.hibernate.hbm2ddl.auto"), profile);
+      assertEquals("always", configuration.getProperty("spring.sql.init.mode"), profile);
+      assertEquals("classpath:nl/koppeltaal/hapi/require-hapi-9.sql",
+        configuration.getProperty("spring.sql.init.schema-locations"), profile);
     }
   }
 

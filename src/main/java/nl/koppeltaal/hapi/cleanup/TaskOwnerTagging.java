@@ -1,5 +1,10 @@
 package nl.koppeltaal.hapi.cleanup;
 
+import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
+import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
+import java.util.Date;
+import java.util.Objects;
+import nl.koppeltaal.hapi.util.TraceHeaders;
 import org.hl7.fhir.instance.model.api.IIdType;
 import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Meta;
@@ -13,7 +18,17 @@ public final class TaskOwnerTagging {
 
 	private TaskOwnerTagging() { }
 
-	record TagAddition(IIdType taskId, Meta meta) { }
+	record TagAddition(IIdType resourceId, Date lastUpdated) {
+		TagAddition {
+			Objects.requireNonNull(lastUpdated, "A review tag requires the stored update time");
+		}
+
+		void apply(IFhirResourceDao<?> dao, TraceHeaders trace) {
+			// HAPI 9 may rewrite a legacy payload during $meta-add and use the transaction date as lastUpdated.
+			dao.metaAddOperation(resourceId, deletedReferenceTag(),
+					trace.applyTraceIdTo(new ReviewTagRequestDetails(resourceId)), new TransactionDetails(lastUpdated));
+		}
+	}
 
 	static TagAddition prepare(Task original, String patientReference) {
 		String owner = patientReference(original.getOwner());
@@ -22,7 +37,7 @@ public final class TaskOwnerTagging {
 			throw new IllegalStateException("Task owner tagging plan does not match the resource: "
 					+ original.getIdElement().toUnqualifiedVersionless().getValue());
 		}
-		return new TagAddition(original.getIdElement().toUnqualifiedVersionless(), deletedReferenceTag());
+		return new TagAddition(original.getIdElement().toUnqualifiedVersionless(), original.getMeta().getLastUpdated());
 	}
 
 	static Meta deletedReferenceTag() {

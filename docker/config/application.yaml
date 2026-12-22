@@ -353,7 +353,7 @@ hapi:
     validation:
       requests_enabled: true
       responses_enabled: false
-#    binary_storage_enabled: true
+    # Only applies if an environment selects filesystem storage. Database payloads use HAPI's defaults.
     binary_storage_minimum_binary_size: 4000
     subscription:
       resthook_enabled: true

@@ -28,3 +28,5 @@ jobs:
       run: mvn -B verify
     - name: Compare the resolved jars with the starter WAR
       run: scripts/check-dependencies.sh
+    - name: Rehearse the HAPI 8.2 upgrade on PostgreSQL 18
+      run: e2e/migration.sh

@@ -1,11 +1,11 @@
 package nl.koppeltaal.hapi.cleanup;
 
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
+import ca.uhn.fhir.jpa.model.entity.IBaseResourceEntity;
 import ca.uhn.fhir.jpa.searchparam.SearchParameterMap;
 import nl.koppeltaal.hapi.util.DeleteFlowTaskUtil;
 import nl.koppeltaal.hapi.util.TraceHeaders;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
-import ca.uhn.fhir.rest.api.server.storage.TransactionDetails;
 import ca.uhn.fhir.rest.param.ReferenceParam;
 import ca.uhn.fhir.rest.param.TokenParam;
 import jakarta.persistence.EntityManager;
@@ -276,7 +276,6 @@ public class ErasureCleanupService implements CleanupService {
 			final List<TaskOwnerTagging.TagAddition> retainedTasks = plan.retainedTaskOwners().stream().map(owner ->
 					TaskOwnerTagging.prepare(taskDao.read(owner.taskId(), new SystemRequestDetails()),
 							owner.patientReference())).toList();
-			final List<IIdType> reviewTags = blocked.stream().filter(this::stillExists).toList();
 			final var careTeamDao = daoRegistry.getResourceDao(CareTeam.class);
 			final List<CareTeam> retainedTeams = plan.detachments().stream().map(removal ->
 					CareTeamParticipantRemover.remove(careTeamDao.read(removal.careTeamId(), new SystemRequestDetails()),
@@ -285,14 +284,10 @@ public class ErasureCleanupService implements CleanupService {
 				careTeamDao.update(retainedTeam, trace.applyTraceIdTo(new ErasureRequestDetails()));
 			}
 			for (TaskOwnerTagging.TagAddition update : retainedTasks) {
-				taskDao.metaAddOperation(update.taskId(), update.meta(),
-						trace.applyTraceIdTo(new ReviewTagRequestDetails(update.taskId())), new TransactionDetails());
+				update.apply(taskDao, trace);
 			}
-			// The same tag as a retained Task, so a blocked resource can be found for its review.
-			for (IIdType resource : reviewTags) {
-				daoRegistry.getResourceDao(resource.getResourceType()).metaAddOperation(resource,
-						TaskOwnerTagging.deletedReferenceTag(), trace.applyTraceIdTo(new ReviewTagRequestDetails(resource)),
-						new TransactionDetails());
+			for (IIdType resource : blocked) {
+				tagBlockedResource(resource, trace);
 			}
 			// All of it commits together or none of it does. Completing the Tasks
 			// outside the erase would strand the cycle: a later failure leaves them
@@ -321,10 +316,15 @@ public class ErasureCleanupService implements CleanupService {
 		return withoutUrlSecrets.replaceAll("[\\p{Cntrl}\\u0085\\u2028\\u2029]", " ");
 	}
 
-	private boolean stillExists(IIdType resourceId) {
+	private void tagBlockedResource(IIdType resourceId, TraceHeaders trace) {
 		// A normal read of a deleted blocker marks the shared transaction rollback-only before we can catch it.
-		return !daoRegistry.getResourceDao(resourceId.getResourceType())
-				.readEntity(resourceId, new SystemRequestDetails()).isDeleted();
+		var dao = daoRegistry.getResourceDao(resourceId.getResourceType());
+		var stored = dao.readEntity(resourceId, new SystemRequestDetails());
+		if (stored.isDeleted()) return;
+		if (!(stored instanceof IBaseResourceEntity<?> entity)) {
+			throw new IllegalStateException("Cannot determine the stored update time for a review tag");
+		}
+		new TaskOwnerTagging.TagAddition(resourceId, entity.getUpdatedDate()).apply(dao, trace);
 	}
 
 	/**

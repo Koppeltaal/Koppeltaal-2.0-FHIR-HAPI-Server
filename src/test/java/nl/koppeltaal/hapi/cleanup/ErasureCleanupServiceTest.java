@@ -115,8 +115,10 @@ class ErasureCleanupServiceTest {
 		when(daoRegistry.getResourceDao(CareTeam.class)).thenReturn(careTeamDao);
 		when(daoRegistry.<Task, IFhirResourceDao<Task>>getResourceDao("Task")).thenReturn(taskDao);
 		when(daoRegistry.<Group, IFhirResourceDao<Group>>getResourceDao("Group")).thenReturn(groupDao);
-		when(taskDao.readEntity(any(), any())).thenReturn(new ResourceTable());
-		when(groupDao.readEntity(any(), any())).thenReturn(new ResourceTable());
+		var stored = new ResourceTable();
+		stored.setUpdated(Date.from(PASSED));
+		when(taskDao.readEntity(any(), any())).thenReturn(stored);
+		when(groupDao.readEntity(any(), any())).thenReturn(stored);
 		when(participatingApps.serverDeviceId()).thenReturn(new IdType("Device", "server"));
 		when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
 		when(entityManager.unwrap(org.hibernate.Session.class)).thenReturn(session);
@@ -221,7 +223,10 @@ class ErasureCleanupServiceTest {
 		assertThat(outcomeOf(report)).isEqualTo("ERASED");
 		assertThat(report.getCounts()).containsEntry("RESOURCES", 2).containsEntry("BLOCKED_RESOURCES", 1);
 		final var tag = ArgumentCaptor.forClass(Meta.class);
-		verify(taskDao).metaAddOperation(eq(new IdType("Task", "shared")), tag.capture(), isA(ReviewTagRequestDetails.class), any(TransactionDetails.class));
+		var transaction = ArgumentCaptor.forClass(TransactionDetails.class);
+		verify(taskDao).metaAddOperation(eq(new IdType("Task", "shared")), tag.capture(),
+				isA(ReviewTagRequestDetails.class), transaction.capture());
+		assertThat(transaction.getValue().getTransactionDate()).isEqualTo(Date.from(PASSED));
 		assertThat(tag.getValue().getTag()).singleElement().satisfies(coding -> {
 			assertThat(coding.getSystem()).isEqualTo("http://hl7.org/fhir/issue-type");
 			assertThat(coding.getCode()).isEqualTo("deleted");
@@ -368,9 +373,11 @@ class ErasureCleanupServiceTest {
 			verify(taskDao, never()).metaAddOperation(any(), any(Meta.class), any(), any(TransactionDetails.class));
 		} else {
 			var tag = ArgumentCaptor.forClass(Meta.class);
+			var transaction = ArgumentCaptor.forClass(TransactionDetails.class);
 			var order = inOrder(taskDao, eraser);
 			order.verify(taskDao).metaAddOperation(org.mockito.ArgumentMatchers.eq(new IdType("Task/retained")),
-					tag.capture(), isA(ReviewTagRequestDetails.class), any(TransactionDetails.class));
+					tag.capture(), isA(ReviewTagRequestDetails.class), transaction.capture());
+			assertThat(transaction.getValue().getTransactionDate()).isEqualTo(before.getMeta().getLastUpdated());
 			assertThat(tag.getValue().getTag()).singleElement().satisfies(coding -> {
 				assertThat(coding.getSystem()).isEqualTo("http://hl7.org/fhir/issue-type");
 				assertThat(coding.getCode()).isEqualTo("deleted");
@@ -525,6 +532,7 @@ class ErasureCleanupServiceTest {
 		final Task retained = new Task().setFor(new Reference("Patient/p2")).setOwner(new Reference("Patient/p1"))
 				.setStatus(Task.TaskStatus.READY).setIntent(Task.TaskIntent.ORDER);
 		retained.setId("Task/retained/_history/1");
+		retained.getMeta().setLastUpdated(Date.from(PASSED));
 		when(taskDao.read(any(IIdType.class), any(RequestDetails.class))).thenReturn(retained);
 		when(deletionScope.planFor(any())).thenReturn(new PatientDeletionScope.Plan(
 				List.of(new IdType("Task", "t1"), PATIENT),

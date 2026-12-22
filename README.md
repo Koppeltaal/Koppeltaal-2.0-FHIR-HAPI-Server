@@ -14,7 +14,8 @@ Use JDK 17 and Maven 3.9 or newer.
 scripts/install-starter.sh   # the starter's classes for the tests, and target/starter-war-lib.txt; run it again after mvn clean
 mvn verify
 scripts/check-dependencies.sh
-./e2e/smoke.sh               # builds the image and starts it on a fresh database
+./e2e/migration.sh           # migrates a disposable 8.2 PostgreSQL database twice and reads an existing Patient
+./e2e/smoke.sh               # builds the image and checks both a fresh install and a restart
 ```
 
 `ServerWiringContractTest` pins the server's wiring in `src/test/resources/contract`. When a change to the wiring is intended, regenerate the snapshots with `mvn test -Dtest=ServerWiringContractTest -Dcontract.update=true` and review their diff.
@@ -32,12 +33,25 @@ The FHIR base is `http://localhost:8080/fhir/DEFAULT` in both cases.
 - **Replaced starter settings:** Koppeltaal replaces four starter features with its own, each under its own key. `koppeltaal.cascading-deletes` replaces `hapi.fhir.allow_cascading_deletes`, `koppeltaal.cors` replaces `hapi.fhir.cors`, `koppeltaal.repository-validation` replaces `hapi.fhir.enable_repository_validating_interceptor`, and `koppeltaal.implementationguides` replaces `hapi.fhir.implementationguides`, with the same keys per guide, installed in configuration order. The starter keys must not be set anywhere: the server refuses to start when a configuration file, an environment variable, `SPRING_APPLICATION_JSON`, a system property or a command-line argument sets one, whatever its value, and names each setting with where it comes from. `koppeltaal.cascading-deletes.enabled` takes the same values as the starter's switch (`true`, `on`, `yes`, `1`). An environment therefore sets `KOPPELTAAL_IMPLEMENTATIONGUIDES_KT2_VERSION`, not `HAPI_FHIR_IMPLEMENTATIONGUIDES_KT2_VERSION`.
 - **Extension guards:** the server starts only with an active extension. Without the jar, the import of `nl/koppeltaal/hapi/extension.yaml` in `docker/config/application.yaml` fails. With the jar, `KoppeltaalActivationGuard` refuses a switched-off or excluded `KoppeltaalAutoConfiguration` before the application context starts. The `KoppeltaalExtensionPresent` marker in `hapi.fhir.custom-interceptor-classes` is a third check; an override of that list replaces it, so keep the marker in it.
 
+### Guide installation on restart
+
+With `STORE_AND_INSTALL` and `fetchDependencies: true`, an uncached guide version installs its
+dependencies. On restart the same version replays only the primary guide (KOP-770). HAPI can
+cache a package before installation finishes. If initial installation fails, check dependency
+installation before reopening traffic. For a failed bootstrap, start again on an empty database.
+
 ## Migrate an existing PostgreSQL database from HAPI 8.2 to 9.0
 
-The staging and production profiles disable Hibernate schema updates. On the legacy schema,
-Hibernate tries to convert `hfj_res_ver.res_text` from `text` to `oid` and build large indexes
-during startup. Neither operation is part of this rollout. Local development and the smoke test
-still initialize an empty database automatically.
+The [HAPI upgrade guide](https://hapifhir.io/hapi-fhir/docs/server_jpa/upgrading.html) documents
+backups and explicit migrations. Its `hibernate.hbm2ddl.auto=none` example concerns the older 3.5
+migration. The [9.0.0-1 starter](https://github.com/hapifhir/hapi-fhir-jpaserver-starter/blob/f92bae7270959181d4a9cb04b997a9bf7d7d02fc/src/main/resources/application.yaml#L136-L138)
+defaults to `update`. We choose `none` for staging and production because Hibernate tried to convert
+the legacy `hfj_res_ver.res_text` column from `text` to `oid` and build large indexes during startup.
+Both profiles run read-only checks in `require-hapi-9.sql` before JPA starts. They reject the 8.2
+schema. Use the migration results below to verify the entire upgrade.
+
+**Before merging**, hold automatic deployments or finish the migration during the maintenance
+window. The deployment uses `Recreate`, so a failed startup can leave the service unavailable.
 
 1. Rehearse on a restricted restore. Before rollout, take a database backup, record the deployed
    image and stop all writers, including old HAPI replicas and scheduled jobs. Check pending
@@ -58,8 +72,10 @@ still initialize an empty database automatically.
    run. Check the primary key on `hfj_resource_modified` includes `resource_type`. Compare resource,
    version and large-object counts with the baseline. Check invalid indexes and missing payload references.
 5. Start one upgraded replica and check health, metadata, the Koppeltaal guide, authentication,
-   subscriptions and audit logging before reopening traffic. Keep the remaining replicas stopped
-   until verification succeeds. Review optional indexes separately.
+   subscriptions and audit logging before reopening traffic. On staging also run cleanup against
+   synthetic records, test notifications with an isolated receiver and restart once to confirm
+   that only the primary guide is installed. Keep the remaining replicas stopped until verification
+   succeeds. Review optional indexes separately.
 6. Check the Batch2 jobs after startup. A fresh guide installation can queue thousands of
    `PRE_EXPAND_VALUESET` jobs, and a successful health check can precede a job failure. Both
    deployed profiles use HAPI's database-backed terminology expansion with Hibernate Search
@@ -68,6 +84,27 @@ still initialize an empty database automatically.
 The migration records individual tasks and can commit changes before a later task fails. For rollback,
 stop the upgraded service and restore the matching database backup with the previous image.
 Reconcile any writes accepted after the backup before switching traffic.
+
+## Initialize a new, empty PostgreSQL database
+
+Local development and the smoke test create tables automatically. For a new staging or production
+environment, first verify the host, database name and empty public schema. Keep traffic and all
+other writers stopped. Use the unmodified starter pinned by this checkout once on a private
+Docker network with access to the new database. Supply the datasource variables from the
+migration section and set `PRIVATE_NETWORK` to that network. Leave all HTTP ports unpublished.
+
+```bash
+starter=$(awk '/^FROM hapiproject\/hapi:/ {print $2}' Dockerfile)
+docker run --rm --network "$PRIVATE_NETWORK" \
+  -e SPRING_DATASOURCE_URL -e SPRING_DATASOURCE_USERNAME -e SPRING_DATASOURCE_PASSWORD \
+  -e SPRING_DATASOURCE_DRIVERCLASSNAME=org.postgresql.Driver \
+  -e SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT=ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect \
+  "$starter"
+```
+
+Stop that container after successful startup. Start the Koppeltaal image with its normal
+`staging` or `prd` profile and verify the guide installation before opening traffic.
+Never use this bootstrap command on an existing database or a restore.
 
 ## Upgrade HAPI
 

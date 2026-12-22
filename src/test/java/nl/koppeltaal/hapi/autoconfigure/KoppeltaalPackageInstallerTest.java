@@ -8,13 +8,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import ca.uhn.fhir.batch2.config.Batch2JobRegisterer;
+import ca.uhn.fhir.jpa.dao.data.INpmPackageVersionDao;
+import ca.uhn.fhir.jpa.model.entity.NpmPackageVersionEntity;
 import ca.uhn.fhir.jpa.packages.PackageInstallationSpec;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import nl.koppeltaal.hapi.service.PackageInstallerWithExclusionSvcImpl;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -25,6 +29,8 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 /**
  * The fork installed every entry of hapi.fhir.implementationguides, in configuration order, each without example
@@ -39,6 +45,8 @@ class KoppeltaalPackageInstallerTest {
 
   private final PackageInstallerWithExclusionSvcImpl installer = mock(PackageInstallerWithExclusionSvcImpl.class);
   private final Batch2JobRegisterer batch2JobRegisterer = mock(Batch2JobRegisterer.class);
+  private final INpmPackageVersionDao packageVersions = mock(INpmPackageVersionDao.class);
+  private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
 
   @Test
   void installsTheShippedGuideLikeTheStarterInstalledItsOwn() throws Exception {
@@ -48,6 +56,29 @@ class KoppeltaalPackageInstallerTest {
     assertThat(guide.getName()).isEqualTo("koppeltaalv2.00");
     assertThat(guide.isFetchDependencies()).isTrue();
     assertThat(guide.getInstallMode()).isEqualTo(PackageInstallationSpec.InstallModeEnum.STORE_AND_INSTALL);
+  }
+
+  @Test
+  void restartsReloadTheGuideButFetchDependenciesOnlyForANewVersion() throws Exception {
+    MockEnvironment environment = shippedConfiguration();
+    install(environment);
+    PackageInstallationSpec first = installed(1).get(0);
+    var order = inOrder(transactions, packageVersions, installer);
+    order.verify(transactions).getTransaction(any());
+    order.verify(packageVersions).findByPackageIdAndVersion(first.getName(), first.getVersion());
+    order.verify(transactions).commit(any());
+    order.verify(installer).install(first);
+    when(packageVersions.findByPackageIdAndVersion(first.getName(), first.getVersion()))
+      .thenReturn(Optional.of(new NpmPackageVersionEntity()));
+
+    install(environment);
+    install(environment.withProperty("koppeltaal.implementationguides.kt2.version", "1.0.0-new"));
+
+    var guides = installed(3);
+    assertThat(guides).extracting(PackageInstallationSpec::getVersion)
+      .containsExactly(first.getVersion(), first.getVersion(), "1.0.0-new");
+    assertThat(guides).extracting(PackageInstallationSpec::isFetchDependencies)
+      .containsExactly(true, false, true);
   }
 
   @Test
@@ -120,7 +151,9 @@ class KoppeltaalPackageInstallerTest {
   }
 
   private void install(org.springframework.core.env.Environment environment) {
-    new StarterReplacementConfig().koppeltaalPackageInstaller(installer, batch2JobRegisterer, environment);
+    when(transactions.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+    new StarterReplacementConfig().koppeltaalPackageInstaller(
+      installer, batch2JobRegisterer, environment, packageVersions, transactions);
   }
 
   private List<PackageInstallationSpec> installed(int count) {

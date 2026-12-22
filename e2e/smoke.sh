@@ -43,16 +43,19 @@ expect() {
   echo "OK: $description"
 }
 
-"${COMPOSE[@]}" up --detach --build
-
 # the server only answers once the Koppeltaal ImplementationGuide is installed
-echo "Waiting for $BASE_URL/metadata"
-for _ in $(seq 1 120); do
-  if curl -sf -o /dev/null "$BASE_URL/metadata"; then
-    break
-  fi
-  sleep 5
-done
+wait_for_server() {
+  echo "Waiting for $BASE_URL/metadata"
+  for _ in $(seq 1 120); do
+    if curl -sf -o /dev/null "$BASE_URL/metadata"; then return; fi
+    sleep 5
+  done
+  echo "FAIL: server did not become ready"
+  return 1
+}
+
+"${COMPOSE[@]}" up --detach --build
+wait_for_server
 
 expect "MCP endpoint disabled" 404 "http://localhost:$KT2_E2E_PORT/mcp/messages"
 expect "CapabilityStatement" 200 "$BASE_URL/metadata" '.resourceType == "CapabilityStatement"'
@@ -84,3 +87,13 @@ if ! jq -n -e --arg served "$SERVED_DATE" --arg built "$BUILD_TIME" \
   echo "FAIL: the CapabilityStatement date is $SERVED_DATE, the extension was built at $BUILD_TIME"; exit 1
 fi
 echo "OK: the CapabilityStatement date is the extension's build time ($BUILD_TIME)"
+
+# Replace only the app so the same database is used with a fresh container log.
+"${COMPOSE[@]}" up --detach --no-deps --force-recreate hapi-fhir-jpaserver-start
+wait_for_server
+packages=$("${COMPOSE[@]}" logs --no-color hapi-fhir-jpaserver-start | sed -n 's/.*Installing package: \([^#]*\)#.*/\1/p')
+if [[ "$packages" != "koppeltaalv2.00" ]]; then
+  echo "FAIL: expected only the primary guide on restart, installed packages were [$packages]"
+  exit 1
+fi
+echo "OK: restart reloads the primary guide without reinstalling dependencies"

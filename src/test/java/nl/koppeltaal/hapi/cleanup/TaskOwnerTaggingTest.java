@@ -22,15 +22,17 @@ class TaskOwnerTaggingTest {
 		original.getMeta().addTag().setSystem("urn:test").setCode("existing");
 		Task before = original.copy();
 		var addition = TaskOwnerTagging.prepare(original, "Patient/a");
-		assertThat(addition.taskId().getValue()).isEqualTo("Task/retained");
-		assertThat(addition.meta().getTag()).singleElement().satisfies(tag -> {
+		assertThat(addition.resourceId().getValue()).isEqualTo("Task/retained");
+		assertThat(addition.lastUpdated()).isEqualTo(before.getMeta().getLastUpdated());
+		var meta = TaskOwnerTagging.deletedReferenceTag();
+		assertThat(meta.getTag()).singleElement().satisfies(tag -> {
 			assertThat(tag.getSystem()).isEqualTo("http://hl7.org/fhir/issue-type");
 			assertThat(tag.getCode()).isEqualTo("deleted");
 			assertThat(tag.getDisplay()).isEqualTo("Deleted");
 		});
-		assertThat(addition.meta().hasVersionId()).isFalse();
-		assertThat(addition.meta().hasLastUpdated()).isFalse();
-		assertThat(addition.meta().hasSecurity()).isFalse();
+		assertThat(meta.hasVersionId()).isFalse();
+		assertThat(meta.hasLastUpdated()).isFalse();
+		assertThat(meta.hasSecurity()).isFalse();
 		assertThat(original.equalsDeep(before)).isTrue();
 	}
 
