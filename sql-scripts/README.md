@@ -53,6 +53,30 @@ psql -h 35.204.98.239 -p 5432 -U hapi_fhir_server_staging -d hapi_fhir_server_st
 psql -h HOST -p PORT -U USERNAME -d DATABASE -f check-version-conflicts.sql
 ```
 
+#### `check-delete-pending-origins.sql`
+**Purpose**: Show whether every delete-pending Task has the server's own Device as resource-origin. An application
+finds its own delete-pending Tasks through a Task search only when they have that origin.
+
+**Use Cases**:
+- Before deploying a version that narrows Task searches on the resource-origin of delete-pending Tasks
+- An application reports that a Task search does not return its delete-pending Tasks
+- Checking that only one Device carries the server identifier
+
+**Usage**:
+```bash
+psql -h HOST -p PORT -U USERNAME -d DATABASE -f check-delete-pending-origins.sql
+```
+
+The server's Device is found by the identifier in `fhir.server.auditlog.observer.identifier`. When the environment
+overrides the defaults, pass the values:
+```bash
+psql -h HOST -p PORT -U USERNAME -d DATABASE -v observer_system=SYSTEM -v observer_value=VALUE \
+  -f check-delete-pending-origins.sql
+```
+
+**Expected**: one Device in the first result and, in the second, one row with that Device (or no rows when there are
+no delete-pending Tasks).
+
 ---
 
 ### 2. Package Removal Scripts

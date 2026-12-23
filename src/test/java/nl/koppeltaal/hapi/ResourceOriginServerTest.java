@@ -1,11 +1,16 @@
 package nl.koppeltaal.hapi;
 
 import ca.uhn.fhir.context.FhirContext;
+import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.api.dao.IFhirResourceDao;
 import ca.uhn.fhir.rest.server.util.ISearchParamRegistry;
 import ca.uhn.fhir.jpa.starter.Application;
+import nl.koppeltaal.hapi.cleanup.ParticipatingApps;
+import nl.koppeltaal.hapi.config.FhirServerAuditLogConfiguration;
 import nl.koppeltaal.hapi.service.Oauth2AccessTokenService;
+import nl.koppeltaal.hapi.util.DeleteFlowTaskUtil;
 import nl.koppeltaal.hapi.util.ResourceOriginUtil;
+import ca.uhn.fhir.rest.api.SearchTotalModeEnum;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.client.api.IGenericClient;
 import ca.uhn.fhir.rest.client.api.ServerValidationModeEnum;
@@ -14,6 +19,8 @@ import ca.uhn.fhir.rest.server.exceptions.ForbiddenOperationException;
 import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CodeableConcept;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Enumerations;
 import org.hl7.fhir.r4.model.Device;
 import org.hl7.fhir.r4.model.Extension;
@@ -21,6 +28,7 @@ import org.hl7.fhir.r4.model.IdType;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.SearchParameter;
+import org.hl7.fhir.r4.model.Task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -63,6 +71,15 @@ class ResourceOriginServerTest {
   private IFhirResourceDao<Device> deviceDao;
 
   @Autowired
+  private IFhirResourceDao<Task> taskDao;
+
+  @Autowired
+  private DaoRegistry daoRegistry;
+
+  @Autowired
+  private FhirServerAuditLogConfiguration auditLogConfiguration;
+
+  @Autowired
   private IFhirResourceDao<SearchParameter> searchParameterDao;
 
   @Autowired
@@ -82,8 +99,9 @@ class ResourceOriginServerTest {
     resourceOrigin.setCode("resource-origin");
     resourceOrigin.setStatus(Enumerations.PublicationStatus.ACTIVE);
     resourceOrigin.setType(Enumerations.SearchParamType.REFERENCE);
-    resourceOrigin.addBase("Patient");
-    resourceOrigin.setExpression("Patient.extension('" + ResourceOriginUtil.RESOURCE_ORIGIN_SYSTEM + "')");
+    resourceOrigin.addBase("Patient").addBase("Task");
+    resourceOrigin.setExpression("Patient.extension('" + ResourceOriginUtil.RESOURCE_ORIGIN_SYSTEM + "') | "
+      + "Task.extension('" + ResourceOriginUtil.RESOURCE_ORIGIN_SYSTEM + "')");
     searchParameterDao.update(resourceOrigin, new SystemRequestDetails());
     searchParamRegistry.forceRefresh();
 
@@ -145,6 +163,54 @@ class ResourceOriginServerTest {
       .isInstanceOf(ForbiddenOperationException.class);
     assertThatThrownBy(() -> clientB.read().resource(Patient.class).withIdAndVersion(new IdType(patientA).getIdPart(), "1").execute())
       .isInstanceOf(ForbiddenOperationException.class);
+  }
+
+  /**
+   * A granted Task search also returns the caller's own delete-pending Task, which has the server's Device as
+   * resource-origin, and no other application's. The total counts exactly the Tasks returned: what the narrowing
+   * lets the database match, the response filter lets through.
+   */
+  @Test
+  void aGrantedTaskSearchAlsoReturnsOnlyTheCallersOwnDeletePendingTask() {
+    final String server = serverDevice();
+    takePartInTheDeleteFlow(APP_A);
+    final String taskOfB = task(APP_B, null);
+    task(APP_A, null); // not granted: the scope only names app-b
+    final String deletePendingOfA = task(server, APP_A);
+    task(server, APP_B);
+
+    final Bundle search = client(APP_A, "system/Task.rs?resource-origin=Device/" + APP_B)
+      .search().forResource(Task.class).totalMode(SearchTotalModeEnum.ACCURATE).returnBundle(Bundle.class).execute();
+
+    assertThat(ids(search)).containsExactlyInAnyOrder(taskOfB, deletePendingOfA);
+    assertThat(search.getTotal()).isEqualTo(2);
+  }
+
+  /** The Device the server registered for itself at start-up; the cleanup stores its Tasks with this origin. */
+  private String serverDevice() {
+    final FhirServerAuditLogConfiguration.Identifier observer = auditLogConfiguration.getObserver().getIdentifier();
+    return new ParticipatingApps(daoRegistry, observer.getSystem(), observer.getValue()).serverDeviceId().getIdPart();
+  }
+
+  /** Every application with an active registration takes part. */
+  private void takePartInTheDeleteFlow(String clientId) {
+    final Device device = new Device();
+    device.setId(clientId);
+    device.setStatus(Device.FHIRDeviceStatus.ACTIVE);
+    deviceDao.update(device, new SystemRequestDetails());
+  }
+
+  /** Stored as the server stores them, so with the resource-origin given here. */
+  private String task(String originDevice, String deletePendingOwner) {
+    final Task task = new Task().setStatus(Task.TaskStatus.REQUESTED).setIntent(Task.TaskIntent.ORDER);
+    task.addExtension(ResourceOriginUtil.RESOURCE_ORIGIN_SYSTEM, new Reference("Device/" + originDevice));
+    if (deletePendingOwner != null) {
+      task.getMeta().addSecurity(DeleteFlowTaskUtil.deleteFlowLabel());
+      task.setCode(new CodeableConcept(new Coding(DeleteFlowTaskUtil.TASK_CODE_SYSTEM,
+        DeleteFlowTaskUtil.DELETE_PENDING_CODE, null)));
+      task.setOwner(new Reference("Device/" + deletePendingOwner));
+    }
+    return taskDao.create(task, new SystemRequestDetails()).getId().toUnqualifiedVersionless().getValue();
   }
 
   private static String ownScope(String clientId) {
