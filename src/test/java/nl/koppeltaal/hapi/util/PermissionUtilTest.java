@@ -78,6 +78,28 @@ class PermissionUtilTest {
   }
 
   @Test
+  public void shouldIgnoreScopesThatNameNoResourceOrigin() {
+    // a scope restricted to no Device at all grants nothing, and must not count as ALL either
+    String scope = "system/Task.r?resource-origin= system/Patient.cruds?resource-origin=,, system/Organization.r?resource-origin=,Device/1,";
+
+    assertTrue(PermissionUtil.getScopes(scope, "Task", CrudOperation.READ).isEmpty());
+    // for every interaction, a create or $validate included
+    for (CrudOperation crudOperation : CrudOperation.values()) {
+      assertTrue(PermissionUtil.getScopes(scope, "Patient", crudOperation).isEmpty(), crudOperation.name());
+    }
+    assertEquals(List.of("system/Organization.r?resource-origin=,Device/1,"), PermissionUtil.getScopes(scope, "Organization", CrudOperation.READ));
+  }
+
+  @Test
+  public void shouldLeaveOutEmptyResourceOrigins() {
+    List<String> scopes = List.of("system/Task.r?resource-origin=,Device/1,,Device/2,");
+
+    assertEquals(Set.of("Device/1", "Device/2"), PermissionUtil.getResourceOrigins(scopes));
+    assertTrue(PermissionUtil.permitsResourceOrigin(scopes, "Device/2"));
+    assertFalse(PermissionUtil.permitsResourceOrigin(scopes, ""));
+  }
+
+  @Test
   public void shouldPermitResourceOriginOnlyForExactDeviceReference() {
     List<String> granted = List.of("system/Task.r?resource-origin=Device/34,Device/456");
 

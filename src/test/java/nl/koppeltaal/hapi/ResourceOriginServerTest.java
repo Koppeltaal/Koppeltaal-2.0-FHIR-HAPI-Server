@@ -106,6 +106,19 @@ class ResourceOriginServerTest {
     assertThat(origins(search)).containsOnly("Device/" + APP_A);
   }
 
+  /**
+   * A scope that is restricted to resource-origins and names none grants nothing. Taken for ALL, the search would run
+   * without narrowing: the response filter empties the page, but the total still counts every Patient.
+   */
+  @Test
+  void aScopeThatNamesNoResourceOriginDoesNotAllowASearch() {
+    createPatient(client(APP_A, ownScope(APP_A)));
+    final IGenericClient client = client(APP_B, "system/Patient.cruds?resource-origin=");
+
+    assertThatThrownBy(() -> client.search().forResource(Patient.class).returnBundle(Bundle.class).execute())
+      .isInstanceOf(ForbiddenOperationException.class);
+  }
+
   @Test
   void typeHistoryIsNotSupported() {
     createPatient(client(APP_A, ownScope(APP_A)));
