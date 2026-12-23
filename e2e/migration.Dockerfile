@@ -9,16 +9,12 @@ ADD --checksum=sha256:6b01d731840b53e374894c19c122f832e8c47a964c334708ffd417afca
 RUN unzip /cli.zip hapi-fhir-cli.jar
 
 FROM alpine AS runtime
-RUN apk add --no-cache openjdk17-jre-headless bash postgresql18-client
+RUN apk add --no-cache openjdk17-jre-headless
 USER 65532:65532
+ENTRYPOINT ["java", "-Xmx1g", "-jar", "/hapi-fhir-cli.jar", "migrate-database", "-d", "POSTGRES_9_4", "--no-column-shrink"]
 
-# Only the disposable CI database needs the old CLI.
 FROM runtime AS baseline
 COPY --from=cli82 /hapi-fhir-cli.jar /
-ENTRYPOINT ["java", "-jar", "/hapi-fhir-cli.jar", "migrate-database"]
 
-FROM runtime AS migration
+FROM runtime AS target
 COPY --from=cli9 /hapi-fhir-cli.jar /
-COPY src/main/resources/nl/koppeltaal/hapi/require-hapi-9.sql /
-COPY docker/migration/migrate.sh /
-ENTRYPOINT ["bash", "/migrate.sh"]
