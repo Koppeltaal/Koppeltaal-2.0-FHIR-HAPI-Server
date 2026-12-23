@@ -115,6 +115,7 @@ All database management scripts are located in `sql-scripts/`. See `sql-scripts/
 |--------|---------|-------------|
 | `hapi_queries.sql` | Diagnostics & health checks | No (read-only) |
 | `check-version-conflicts.sql` | Find version conflicts & duplicates | No (read-only) |
+| `check-delete-pending-origins.sql` | Check that delete-pending Tasks have the server's Device as resource-origin | No (read-only) |
 | `preview-ig-removal.sql` | Preview what will be deleted | No (read-only) |
 | `remove-ig-from-database.sql` | Remove all Koppeltaal resources | **YES** |
 | `remove-ig.sh` | User-friendly wrapper for removal | **YES** |

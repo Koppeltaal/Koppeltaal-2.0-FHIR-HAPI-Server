@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -37,8 +36,14 @@ import java.util.stream.Collectors;
  * org.hl7.fhir.CompartmentDefinition} objects.
  * <p>
  * The kt2-delete-flow marker adds to an OWN or GRANTED search: a Task search also returns the caller's own
- * delete-pending Tasks, an AuditEvent search the delete-flow events the server records. The Task case needs an
- * OR across two parameters, which only {@code _filter} can express.
+ * delete-pending Tasks, an AuditEvent search the delete-flow events the server records. Both have the server's
+ * own Device as resource-origin, so that origin joins the granted ones.
+ * </p>
+ * <p>
+ * Of the server's Tasks an application reads only its own, which takes an OR across parameters that only
+ * {@code _filter} can express. The granted origins stay out of that filter: HAPI joins a table for every term of
+ * a filter and can only narrow those joins afterwards, so the rows the database has to combine multiply with
+ * every term. In the {@code resource-origin} parameter the origins cost one join, whatever their number.
  * </p>
  */
 @Interceptor
@@ -87,36 +92,44 @@ public class ResourceOriginSearchNarrowingInterceptor extends BaseAuthorizationI
 		// If resource-origins are found, this means the permission is either OWN or
 		// GRANTED. The delete flow widens this narrowing; the
 		// ResourceOriginResponseFilterInterceptor lets the same resources through.
-		final Optional<String> ownDeletePendingTasks = ownDeletePendingTasks(requestDetails);
-		if (ownDeletePendingTasks.isPresent()) {
-			narrowedSearchParameters.remove("resource-origin");
+		final Set<String> origins = withDeleteFlowEvents(requestDetails, resourceName, resourceOrigins);
+		ownDeletePendingTasks(requestDetails, resourceOrigins).ifPresent(ownDeletePendingTasks -> {
+			origins.add(ownDeletePendingTasks.serverOrigin());
 			narrowedSearchParameters.put(Constants.PARAM_FILTER, new String[] {withApplicationFilters(
-					originalParameters.get(Constants.PARAM_FILTER),
-					originFilter(resourceOrigins) + " or " + ownDeletePendingTasks.get())});
-		} else {
-			narrowedSearchParameters.put("resource-origin",
-					new String[] { String.join(",", withDeleteFlowEvents(requestDetails, resourceName, resourceOrigins)) });
-		}
+					originalParameters.get(Constants.PARAM_FILTER), ownDeletePendingTasks.onlyTheCallersOwn())});
+		});
+		narrowedSearchParameters.put("resource-origin", new String[] { String.join(",", origins) });
 
 		requestDetails.setParameters(narrowedSearchParameters);
 	}
 
-	private Optional<String> ownDeletePendingTasks(RequestDetails requestDetails) {
+	/**
+	 * The two additions that make a Task search match the caller's own delete-pending Tasks: the origin every
+	 * delete-pending Task has, and the filter that lets only the caller's own Tasks of that origin through.
+	 */
+	private record OwnDeletePendingTasks(String serverOrigin, String onlyTheCallersOwn) {
+	}
+
+	/**
+	 * Empty when the search stays as it is: without {@code _filter} the delete-pending Tasks of other applications
+	 * cannot be kept out, and an application granted the server's origin reads its Tasks like any other.
+	 */
+	private Optional<OwnDeletePendingTasks> ownDeletePendingTasks(RequestDetails requestDetails,
+			Set<String> resourceOrigins) {
 		if (!"Task".equals(requestDetails.getResourceName())
 				|| requestDetails.getRestOperationType() != RestOperationTypeEnum.SEARCH_TYPE
 				|| !storageSettings.isFilterParameterEnabled()
 				|| !takesPartInTheDeleteFlow(requestDetails)) {
 			return Optional.empty();
 		}
-		return ResourceOriginUtil.getRequesterClientId(requestDetails).map(clientId -> String.format(
-				"(code eq %s|%s and owner eq Device/%s)",
-				DeleteFlowTaskUtil.TASK_CODE_SYSTEM, DeleteFlowTaskUtil.DELETE_PENDING_CODE, clientId));
-	}
-
-	private static String originFilter(Set<String> resourceOrigins) {
-		return new TreeSet<>(resourceOrigins).stream()
-				.map(origin -> "resource-origin eq " + origin)
-				.collect(Collectors.joining(" or "));
+		final Optional<String> serverOrigin = serverOrigin().filter(origin -> !resourceOrigins.contains(origin));
+		final Optional<String> clientId = ResourceOriginUtil.getRequesterClientId(requestDetails);
+		if (serverOrigin.isEmpty() || clientId.isEmpty()) {
+			return Optional.empty();
+		}
+		return Optional.of(new OwnDeletePendingTasks(serverOrigin.get(), String.format(
+				"resource-origin ne %s or (code eq %s|%s and owner eq Device/%s)", serverOrigin.get(),
+				DeleteFlowTaskUtil.TASK_CODE_SYSTEM, DeleteFlowTaskUtil.DELETE_PENDING_CODE, clientId.get())));
 	}
 
 	/**
@@ -144,9 +157,14 @@ public class ResourceOriginSearchNarrowingInterceptor extends BaseAuthorizationI
 			Set<String> resourceOrigins) {
 		final Set<String> origins = new LinkedHashSet<>(resourceOrigins);
 		if ("AuditEvent".equals(resourceName) && takesPartInTheDeleteFlow(requestDetails)) {
-			serverDeviceId.get().ifPresent(server -> origins.add("Device/" + server.getIdPart()));
+			serverOrigin().ifPresent(origins::add);
 		}
 		return origins;
+	}
+
+	/** The resource-origin of everything the server writes for the delete flow: its own Device. */
+	private Optional<String> serverOrigin() {
+		return serverDeviceId.get().map(server -> "Device/" + server.getIdPart());
 	}
 
 	/**

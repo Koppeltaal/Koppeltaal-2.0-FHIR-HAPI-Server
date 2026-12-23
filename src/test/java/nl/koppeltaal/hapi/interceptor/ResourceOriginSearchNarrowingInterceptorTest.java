@@ -20,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,8 +31,9 @@ import static org.mockito.ArgumentMatchers.any;
 @ExtendWith(MockitoExtension.class)
 class ResourceOriginSearchNarrowingInterceptorTest extends BaseResourceOriginTest {
 
-	private static final String OWN_DELETE_PENDING_TASK =
-			"(code eq http://vzvz.nl/fhir/CodeSystem/koppeltaal-task-code|delete-pending and owner eq Device/me)";
+	/** Of the server's Tasks only the caller's own delete-pending ones pass; the origins stay out of the filter. */
+	private static final String OWN_DELETE_PENDING_TASKS_OF_THE_SERVER = "resource-origin ne Device/server or "
+			+ "(code eq http://vzvz.nl/fhir/CodeSystem/koppeltaal-task-code|delete-pending and owner eq Device/me)";
 
 	private ResourceOriginSearchNarrowingInterceptor interceptor;
 	private final JpaStorageSettings storageSettings = new JpaStorageSettings();
@@ -62,9 +64,45 @@ class ResourceOriginSearchNarrowingInterceptorTest extends BaseResourceOriginTes
 
 		interceptor.narrowSearch(requestDetails);
 
-		assertArrayEquals(new String[] {"resource-origin eq Device/1 or resource-origin eq Device/2 or "
-				+ OWN_DELETE_PENDING_TASK}, requestDetails.getParameters().get("_filter"));
-		assertNull(requestDetails.getParameters().get("resource-origin"), "The origins moved into the filter");
+		assertEquals(Set.of("Device/1", "Device/2", "Device/server"), origins(requestDetails));
+		assertArrayEquals(new String[] {OWN_DELETE_PENDING_TASKS_OF_THE_SERVER},
+				requestDetails.getParameters().get("_filter"));
+	}
+
+	/** Granted the server's Tasks, the application reads its delete-pending Tasks as it reads the others. */
+	@Test
+	void aTaskSearchGrantedTheTasksOfTheServerKeepsToTheOrigins() {
+
+		RequestDetails requestDetails = search(ResourceType.Task, "Device/1,Device/server");
+
+		interceptor.narrowSearch(requestDetails);
+
+		assertEquals(Set.of("Device/1", "Device/server"), origins(requestDetails));
+		assertNull(requestDetails.getParameters().get("_filter"));
+	}
+
+	/** Without the server's Device there are no delete-pending Tasks to add. */
+	@Test
+	void withoutAKnownServerDeviceATaskSearchKeepsToTheOrigins() {
+
+		serverDevice = Optional.empty();
+		RequestDetails requestDetails = search(ResourceType.Task, "Device/1");
+
+		interceptor.narrowSearch(requestDetails);
+
+		assertArrayEquals(new String[] {"Device/1"}, requestDetails.getParameters().get("resource-origin"));
+		assertNull(requestDetails.getParameters().get("_filter"));
+	}
+
+	@Test
+	void aTaskSearchDoesNotLetTheRequestOverrideTheNarrowedResourceOrigin() {
+
+		RequestDetails requestDetails = search(ResourceType.Task, "Device/1");
+		requestDetails.setParameters(Map.of("resource-origin", new String[] {"Device/456"}));
+
+		interceptor.narrowSearch(requestDetails);
+
+		assertArrayEquals(new String[] {"Device/1,Device/server"}, requestDetails.getParameters().get("resource-origin"));
 	}
 
 	@Test
@@ -75,8 +113,9 @@ class ResourceOriginSearchNarrowingInterceptorTest extends BaseResourceOriginTes
 
 		interceptor.narrowSearch(requestDetails);
 
-		assertArrayEquals(new String[] {"(status eq requested) and (resource-origin eq Device/1 or "
-				+ OWN_DELETE_PENDING_TASK + ")"}, requestDetails.getParameters().get("_filter"));
+		assertArrayEquals(new String[] {"(status eq requested) and (" + OWN_DELETE_PENDING_TASKS_OF_THE_SERVER + ")"},
+				requestDetails.getParameters().get("_filter"));
+		assertArrayEquals(new String[] {"Device/1,Device/server"}, requestDetails.getParameters().get("resource-origin"));
 	}
 
 	@Test
@@ -156,6 +195,13 @@ class ResourceOriginSearchNarrowingInterceptorTest extends BaseResourceOriginTes
 		interceptor.narrowSearch(requestDetails);
 
 		assertArrayEquals(new String[] {"Device/1"}, requestDetails.getParameters().get("resource-origin"));
+	}
+
+	/** The alternatives of the one resource-origin parameter; their order follows the scope and is not pinned. */
+	private static Set<String> origins(RequestDetails requestDetails) {
+		final String[] values = requestDetails.getParameters().get("resource-origin");
+		assertEquals(1, values.length, "Several resource-origin parameters would be intersected");
+		return Set.of(values[0].split(","));
 	}
 
 	private RequestDetails search(ResourceType resourceType, String resourceOrigins) {
