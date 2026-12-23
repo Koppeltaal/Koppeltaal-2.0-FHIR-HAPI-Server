@@ -70,8 +70,8 @@ public class PermissionUtil {
 
   /**
    * Returns the scopes from the scope string that grant the {@link CrudOperation} on the given resource type. Only
-   * scopes without a query (ALL) or with exactly a <code>?resource-origin=</code> query (OWN or GRANTED) are valid, a
-   * scope with another query is ignored instead of counting as ALL.
+   * scopes without a query (ALL) or with exactly a <code>?resource-origin=</code> query that names a Device (OWN or
+   * GRANTED) are valid. A scope with another query, or one that names no Device, is ignored instead of counting as ALL.
    */
   public static List<String> getScopes(String scopeString, String resourceName, CrudOperation crudOperation) {
     if (StringUtils.isBlank(scopeString) || StringUtils.isBlank(resourceName)) return Collections.emptyList();
@@ -81,7 +81,23 @@ public class PermissionUtil {
 
     return Arrays.stream(scopeString.split(" "))
       .filter((scope) -> scope.matches(scopeRegex))
+      .filter(PermissionUtil::isAllOrNamesAResourceOrigin)
       .collect(Collectors.toList());
+  }
+
+  /**
+   * A scope that is restricted to resource-origins and names none grants nothing. Left among the scopes it would still
+   * allow the search itself, and the search narrowing, with no resource-origin to narrow on, would take it for ALL.
+   */
+  private static boolean isAllOrNamesAResourceOrigin(String scope) {
+    return !scope.contains(RESOURCE_ORIGIN_PARAMETER) || !resourceOriginsOf(scope).isEmpty();
+  }
+
+  /** The Device references a scope is restricted to, none for a scope without <code>?resource-origin=</code>. */
+  private static List<String> resourceOriginsOf(String scope) {
+    return Arrays.stream(StringUtils.substringAfter(scope, RESOURCE_ORIGIN_PARAMETER).split(","))
+      .filter(StringUtils::isNotBlank)
+      .toList();
   }
 
   /**
@@ -98,8 +114,7 @@ public class PermissionUtil {
       if (!scope.contains(RESOURCE_ORIGIN_PARAMETER)) return true;
       if (StringUtils.isBlank(resourceOrigin)) return false;
 
-      return Arrays.asList(StringUtils.substringAfter(scope, RESOURCE_ORIGIN_PARAMETER).split(","))
-        .contains(resourceOrigin);
+      return resourceOriginsOf(scope).contains(resourceOrigin);
     });
   }
 
@@ -157,9 +172,7 @@ public class PermissionUtil {
   public static Set<String> getResourceOrigins(List<String> scopes) {
 
     return scopes.stream()
-      .map((scope) -> StringUtils.substringAfter(scope, RESOURCE_ORIGIN_PARAMETER))
-      .filter(StringUtils::isNotBlank)
-      .flatMap((resourceOrigins) -> Pattern.compile(",").splitAsStream(resourceOrigins))
+      .flatMap((scope) -> resourceOriginsOf(scope).stream())
       .collect(Collectors.toSet());
   }
 
